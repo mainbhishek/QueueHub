@@ -29,7 +29,11 @@ else
             <p class="token-label">Hello @_token.CustomerName, your token is</p>
             <h1 class="token-number">@_token.TokenNumber</h1>
             <p class="status-pill @StatusClass">@StatusLabel</p>
-            @if (_token.Status == "Waiting")
+            @if (_token.Status == "Reserved")
+            {
+                <p class="hint">Reserved for @(_token.ReservedForUtc?.ToLocalTime().ToString("ddd d MMM, h:mm tt")). Check in at the door kiosk when you arrive.</p>
+            }
+            else if (_token.Status == "Waiting")
             {
                 <div class="meter" style="--progress:@ProgressWidth">
                     <span></span>
@@ -51,15 +55,39 @@ else
                 <button class="btn btn-primary" type="button" @onclick="EnableAlertsAsync">@(_alertsReady ? "Alerts enabled" : "Enable sound and browser alerts")</button>
                 <button class="btn btn-ghost" type="button" @onclick="CopyLinkAsync">@(_copied ? "Link copied" : "Copy token link")</button>
                 <a class="btn btn-ghost" href="/display/@_token.CounterId">Waiting-room board</a>
-                @if (_token.Status == "Waiting")
+                @if (_token.Status is "Waiting" or "Reserved")
                 {
-                    <button class="btn btn-danger" type="button" @onclick="CancelAsync" disabled="@_busy">Leave queue</button>
+                    <button class="btn btn-danger" type="button" @onclick="CancelAsync" disabled="@_busy">@(_token.Status == "Reserved" ? "Cancel reservation" : "Leave queue")</button>
                 }
             </div>
+            @if (!string.IsNullOrWhiteSpace(_token.Notes) || !string.IsNullOrWhiteSpace(_token.Preferences))
+            {
+                <p class="hint">@GuestBits(_token)</p>
+            }
             @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
         </div>
 
         <aside class="panel inbox">
+            <p class="eyebrow">HOST CHAT</p>
+            <h2>Message the host</h2>
+            <p class="muted">This chat stays on the token page and the host console. A real phone text needs Twilio and a public webhook.</p>
+            <ul class="chat-list">
+                @foreach (var m in _chat)
+                {
+                    <li class="@(m.Direction == "Host" ? "host" : "guest")">
+                        <strong>@(m.Direction == "Host" ? "Host" : "You")</strong>
+                        <p>@m.Body</p>
+                        <small>@m.SentAtUtc.ToLocalTime().ToString("h:mm tt")</small>
+                    </li>
+                }
+            </ul>
+            @if (_token.Status is "Reserved" or "Waiting" or "Serving")
+            {
+                <div class="host-form">
+                    <input class="input" placeholder="Ask about a high chair, delay, or table" @bind="_chatBody" />
+                    <button class="btn btn-primary" type="button" @onclick="SendChatAsync">Send</button>
+                </div>
+            }
             <p class="eyebrow">YOUR ALERTS</p>
             <h2>What QueueHub sent you</h2>
             @if (_status is not null)
@@ -98,6 +126,8 @@ else
     private TokenDto? _token;
     private NotificationStatusDto? _status;
     private List<NotificationLogDto> _notes = new();
+    private List<GuestMessageDto> _chat = new();
+    private string _chatBody = string.Empty;
     private string? _error;
     private bool _busy;
     private bool _live;
@@ -115,6 +145,7 @@ else
         : (_token?.Status.ToLowerInvariant() ?? "");
     private string StatusLabel => _token?.Status switch
     {
+        "Reserved" => "Reservation saved",
         "Waiting" when _token.UsesTables => "Waiting for a table",
         "Waiting" when _token.PeopleAhead == 0 => "You're next",
         "Waiting" => "Waiting",
@@ -127,7 +158,9 @@ else
     private string ProgressWidth => _token is null || _token.Position <= 1 ? "100%" : $"{Math.Max(12, 100 - ((_token.Position - 1) * 12))}%";
     private string StatusMessage => _token?.Status switch
     {
-        "Waiting" when _token.UsesTables => $"No free table fits a party of {_token.PartySize} yet. Keep this page open. We will assign a table when one is free.",
+        "Reserved" => $"Your reservation is held until check-in. Arrive around {_token.ReservedForUtc?.ToLocalTime().ToString("h:mm tt")} and check in at the door.",
+        "Waiting" when _token.UsesTables => $"Keep this page open. The host will seat your party of {_token.PartySize} when a table is ready.",
+        "NoShow" => "This reservation was marked as a no-show. Please contact the host if you still need a table.",
         "Waiting" when _token.PeopleAhead == 0 => $"Please stay nearby. {_token.NowServing ?? "No one"} is being served, and you will be called next.",
         "Waiting" => $"{_token.PeopleAhead} {(_token.PeopleAhead == 1 ? "person" : "people")} ahead. Now serving {_token.NowServing ?? "—"}. You can wait away from the counter.",
         "Serving" when !string.IsNullOrWhiteSpace(_token.TableName) => $"It's your turn. Party of {_token.PartySize}, please go to Table {_token.TableName}, which seats {_token.TableCapacity}.",
@@ -199,6 +232,7 @@ else
         {
             _token = await Api.GetTokenAsync(Id);
             _notes = (await Api.GetTokenNotificationsAsync(Id)).ToList();
+            _chat = (await Api.GetGuestMessagesAsync(Id)).ToList();
             _status = await Api.GetNotificationStatusAsync();
             _updatedAt = DateTime.Now;
             _error = null;
@@ -266,6 +300,21 @@ else
         catch (Exception ex) { _error = ex.Message; }
         finally { _busy = false; }
     }
+
+    private async Task SendChatAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_chatBody)) return;
+        try
+        {
+            await Api.SendGuestMessageAsync(Id, _chatBody);
+            _chatBody = string.Empty;
+            _chat = (await Api.GetGuestMessagesAsync(Id)).ToList();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private static string GuestBits(TokenDto token)
+        => string.Join(" · ", new[] { token.Preferences, token.Notes }.Where(x => !string.IsNullOrWhiteSpace(x)));
 
     private static string FriendlyChannel(NotificationLogDto n)
     {

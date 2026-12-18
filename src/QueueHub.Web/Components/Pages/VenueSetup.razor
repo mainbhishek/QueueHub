@@ -1,0 +1,129 @@
+@page "/setup"
+@attribute [Authorize(Roles = "Admin")]
+@inject QueueApiClient Api
+
+<PageTitle>Venue setup · QueueHub</PageTitle>
+
+<section class="staff-head">
+    <div>
+        <p class="eyebrow">VENUE SETUP</p>
+        <h1>Add a restaurant, hotel, or hospital</h1>
+        <p class="muted">Create the venue, add another counter, and give that venue a staff login. No code change is required.</p>
+    </div>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+@if (!string.IsNullOrWhiteSpace(_ok)) { <div class="notice ok"><strong>@_ok</strong></div> }
+
+<section class="panel">
+    <h2>New venue</h2>
+    <div class="host-form">
+        <input class="input" placeholder="Venue name" @bind="_model.Name" />
+        <select class="input" @bind="_model.Type">
+            <option>Restaurant</option>
+            <option>Hotel</option>
+            <option>Hospital</option>
+        </select>
+        <input class="input" placeholder="City" @bind="_model.City" />
+        <button class="btn btn-primary" type="button" @onclick="CreateVenueAsync">Create venue</button>
+    </div>
+</section>
+
+<section class="panel">
+    <h2>Venues</h2>
+    @if (_venues.Count == 0)
+    {
+        <p class="muted">No venues yet.</p>
+    }
+    else
+    {
+        <ul class="note-list">
+            @foreach (var venue in _venues)
+            {
+                <li>
+                    <strong>@venue.Name · @venue.Type · @venue.City</strong>
+                    <span>/v/@venue.Slug · /kiosk/@venue.Slug</span>
+                    <span>@string.Join(", ", venue.Counters.Select(c => c.Name))</span>
+                    <div class="actions">
+                        <button class="btn btn-ghost btn-small" type="button" @onclick="() => _selected = venue.Id">Manage</button>
+                        <a class="btn btn-ghost btn-small" href="/v/@venue.Slug">Open</a>
+                    </div>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@if (_selected != Guid.Empty)
+{
+    <section class="panel">
+        <h2>Add a counter</h2>
+        <div class="host-form">
+            <input class="input" placeholder="Counter name" @bind="_model.CounterName" />
+            <input class="input" placeholder="Prefix" @bind="_model.Prefix" />
+            <label><input type="checkbox" @bind="_model.UsesTables" /> Uses tables</label>
+            <button class="btn btn-ghost" type="button" @onclick="CreateCounterAsync">Add counter</button>
+        </div>
+        <h2>Add staff login</h2>
+        <div class="host-form">
+            <input class="input" placeholder="Display name" @bind="_model.StaffName" />
+            <input class="input" placeholder="Email" @bind="_model.StaffEmail" />
+            <input class="input" type="password" placeholder="Password" @bind="_model.StaffPassword" />
+            <button class="btn btn-primary" type="button" @onclick="CreateStaffAsync">Create staff</button>
+        </div>
+    </section>
+}
+
+@code {
+    private readonly VenueSetupModel _model = new();
+    private List<VenueDto> _venues = new();
+    private Guid _selected;
+    private string? _error;
+    private string? _ok;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            _venues = (await Api.GetAdminVenuesAsync()).ToList();
+            _error = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CreateVenueAsync()
+    {
+        try
+        {
+            var venue = await Api.CreateVenueAsync(_model);
+            _ok = $"{venue.Name} is ready at /v/{venue.Slug}.";
+            _selected = venue.Id;
+            _model.Name = string.Empty;
+            await ReloadAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CreateCounterAsync()
+    {
+        try
+        {
+            await Api.CreateCounterAsync(_selected, _model);
+            _ok = "Counter added.";
+            await ReloadAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CreateStaffAsync()
+    {
+        try
+        {
+            var staff = await Api.CreateStaffAsync(_selected, _model);
+            _ok = $"{staff.Email} can sign in to {staff.VenueName}.";
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+}

@@ -1,5 +1,5 @@
 @page "/staff"
-@attribute [Authorize(Roles = "Staff")]
+@attribute [Authorize(Roles = "Staff,Admin")]
 @inject QueueApiClient Api
 @inject TokenStore Tokens
 @inject QueueRealtimeService Live
@@ -22,8 +22,8 @@
         <p class="eyebrow">STAFF CONSOLE</p>
         <h1>@(_profile?.VenueName ?? "Queue")</h1>
         <p class="muted">@(UsesTables
-            ? "Add walk-ins, edit party size, seat a chosen table, and mark a table ready after cleaning. Walk-ins stay waiting until you seat them."
-            : "Add walk-ins, call the next token, and pause online joining during a rush.")</p>
+            ? "Reservations and walk-ins share this book. Check a guest in, edit party size, seat a chosen table, and mark a table ready after cleaning."
+            : "Reservations and walk-ins share this book. Check a guest in, call the next token, and pause online joining during a rush.")</p>
     </div>
     <div class="actions">
         <button class="btn btn-primary btn-call" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">@(UsesTables ? "Seat next party" : "Call next")</button>
@@ -55,8 +55,15 @@
 <div class="staff-kpis">
     <div><span>@(UsesTables ? "Tables free" : "Now serving")</span><strong>@(UsesTables ? _tables.Count(t => t.Status == "Free").ToString() : (_serving?.TokenNumber ?? "—"))</strong></div>
     <div><span>Waiting</span><strong>@_waiting.Count</strong></div>
+    <div><span>Reserved</span><strong>@_reserved.Count</strong></div>
     <div><span>@(UsesTables ? "Quoted wait" : "Est. clear")</span><strong>@(UsesTables ? WaitText(_counter?.EstimatedWaitMinutes ?? 0) : (_waiting.Count == 0 ? "Clear" : $"~{_waiting.Count * Math.Max(1, _counter?.TurnMinutes ?? 4)} min"))</strong></div>
+    <div><span>Covers, 14 days</span><strong>@(_report?.Covers.ToString() ?? "—")</strong></div>
+    <div><span>No-shows</span><strong>@(_report?.NoShows.ToString() ?? "—")</strong></div>
 </div>
+@if (_report is not null)
+{
+    <p class="muted report-note">Average wait @_report.AverageWaitMinutes min · past-visit wait @(_report.HistoricalWaitMinutes <= 0 ? "needs 5 completed visits" : $"~{_report.HistoricalWaitMinutes} min") · @_report.PosNote</p>
+}
 
 @if (UsesTables)
 {
@@ -120,7 +127,37 @@
             <option>WhatsApp</option>
             <option value="SMS">SMS</option>
         </select>
+        <input class="input" placeholder="Notes: birthday, allergy" @bind="_walkIn.Notes" />
+        <select class="input" @bind="_walkIn.Preferences">
+            <option value="">No seating preference</option>
+            <option>High chair</option>
+            <option>Outdoor seating</option>
+            <option>Quiet table</option>
+            <option>Wheelchair access</option>
+        </select>
         <button class="btn btn-primary" type="button" @onclick="WalkInAsync" disabled="@_busy">Add to queue</button>
+    </div>
+</section>
+
+<section class="panel host-panel">
+    <h2>Add reservation</h2>
+    <div class="host-form">
+        <input class="input" placeholder="Guest name" @bind="_reserve.CustomerName" />
+        @if (UsesTables)
+        {
+            <input class="input" type="number" min="1" max="12" @bind="_reserve.PartySize" />
+        }
+        <input class="input" placeholder="Mobile number" @bind="_reserve.Phone" />
+        <input class="input" type="datetime-local" @bind="_reserve.ReservedForLocal" />
+        <input class="input" placeholder="Notes" @bind="_reserve.Notes" />
+        <select class="input" @bind="_reserve.Preferences">
+            <option value="">No seating preference</option>
+            <option>High chair</option>
+            <option>Outdoor seating</option>
+            <option>Quiet table</option>
+            <option>Wheelchair access</option>
+        </select>
+        <button class="btn btn-ghost" type="button" @onclick="ReserveAsync" disabled="@_busy">Save reservation</button>
     </div>
 </section>
 
@@ -139,6 +176,30 @@
                 <p>@_serving.CustomerName · @_serving.Phone · @_serving.NotifyChannel</p>
             }
         }
+        <h2>Reservations</h2>
+        @if (_reserved.Count == 0)
+        {
+            <p class="muted">No upcoming reservations.</p>
+        }
+        else
+        {
+            <ul class="wait-list">
+                @foreach (var t in _reserved)
+                {
+                    <li>
+                        <div>
+                            <strong>@t.TokenNumber · Reserved</strong>
+                            <span>@t.CustomerName · @(UsesTables ? $"party of {t.PartySize} · " : "")@(t.ReservedForUtc?.ToLocalTime().ToString("ddd h:mm tt")) · @GuestBits(t)</span>
+                        </div>
+                        <div class="actions">
+                            <button class="btn btn-primary btn-small" type="button" @onclick="() => CheckInAsync(t.Id)">Check in</button>
+                            <button class="btn btn-ghost btn-small" type="button" @onclick="() => OpenChatAsync(t.Id)">Chat</button>
+                            <button class="btn btn-ghost btn-small" type="button" @onclick="() => NoShowAsync(t.Id)">No-show</button>
+                        </div>
+                    </li>
+                }
+            </ul>
+        }
         <h2>Waiting</h2>
         @if (_waiting.Count == 0)
         {
@@ -152,7 +213,7 @@
                     <li>
                         <div>
                             <strong>@t.TokenNumber</strong>
-                            <span>@t.CustomerName · @(UsesTables ? $"party of {t.PartySize} · " : "")@t.NotifyChannel · waiting @Waited(t) · quote @WaitText(t.EstimatedWaitMinutes)</span>
+                            <span>@t.CustomerName · @(UsesTables ? $"party of {t.PartySize} · " : "")@t.NotifyChannel · waiting @Waited(t) · quote @WaitText(t.EstimatedWaitMinutes) · @GuestBits(t)</span>
                             @if (UsesTables)
                             {
                                 <div class="party-step">
@@ -172,6 +233,7 @@
                             {
                                 <button class="btn btn-primary btn-small" type="button" @onclick="() => SeatAsync(t.Id)">Seat</button>
                             }
+                            <button class="btn btn-ghost" type="button" @onclick="() => OpenChatAsync(t.Id)">Chat</button>
                             <button class="btn btn-ghost" type="button" @onclick="() => SkipAsync(t.Id)">Skip</button>
                         </div>
                     </li>
@@ -185,11 +247,53 @@
                 @if (_venue is not null)
                 {
                     <a class="btn btn-ghost" href="/v/@_venue.Slug?counter=@_counterId" target="_blank">Open join page</a>
+                    <a class="btn btn-ghost" href="/kiosk/@_venue.Slug" target="_blank">Open kiosk</a>
                 }
             </div>
         }
     </section>
     <section class="panel">
+        <h2>Guest history</h2>
+        <div class="host-form">
+            <input class="input" placeholder="Guest mobile" @bind="_historyPhone" />
+            <button class="btn btn-ghost" type="button" @onclick="LoadHistoryAsync">Look up</button>
+        </div>
+        @if (_history is not null)
+        {
+            <p><strong>@_history.Visits completed visits</strong></p>
+            <p class="muted">@(_history.LastPreferences) @(_history.LastNotes)</p>
+            <ul class="note-list">
+                @foreach (var visit in _history.Recent)
+                {
+                    <li>
+                        <strong>@visit.TokenNumber · @visit.Status · @visit.CounterName</strong>
+                        <span>Party @visit.PartySize · @visit.IssuedAtUtc.ToLocalTime().ToString("d MMM h:mm tt")</span>
+                    </li>
+                }
+            </ul>
+        }
+        <h2>Host chat</h2>
+        @if (_chatTokenId == Guid.Empty)
+        {
+            <p class="muted">Open Chat on a reservation or waiting party. Messages stay on the token page. A phone reply needs Twilio and a public webhook.</p>
+        }
+        else
+        {
+            <ul class="chat-list">
+                @foreach (var m in _chat)
+                {
+                    <li class="@(m.Direction == "Host" ? "host" : "guest")">
+                        <strong>@(m.Direction == "Host" ? "Host" : "Guest")</strong>
+                        <p>@m.Body</p>
+                        <small>@m.SentAtUtc.ToLocalTime().ToString("h:mm tt")</small>
+                    </li>
+                }
+            </ul>
+            <div class="host-form">
+                <input class="input" placeholder="Reply to the guest" @bind="_chatBody" />
+                <button class="btn btn-primary" type="button" @onclick="SendChatAsync">Send</button>
+            </div>
+        }
         <h2>Notification outbox</h2>
         <p class="muted">Issued, next, called, skipped, and recalled tokens create an alert here and on the customer token page. Phone delivery starts after Twilio keys are added.</p>
         @if (_notes.Count == 0)
@@ -222,6 +326,13 @@
     private List<NotificationLogDto> _notes = new();
     private NotificationStatusDto? _notify;
     private WalkInFormModel _walkIn = new();
+    private WalkInFormModel _reserve = new() { ReservedForLocal = DateTime.Now.AddHours(1) };
+    private QueueReportDto? _report;
+    private GuestHistoryDto? _history;
+    private string _historyPhone = string.Empty;
+    private Guid _chatTokenId;
+    private List<GuestMessageDto> _chat = new();
+    private string _chatBody = string.Empty;
     private Dictionary<Guid, Guid?> _chosenTables = new();
     private string _newTableName = string.Empty;
     private int _newTableSeats = 2;
@@ -230,6 +341,7 @@
     private Func<Guid, Task>? _handler;
     private TokenDto? _serving => _active.FirstOrDefault(x => x.Status == "Serving");
     private List<TokenDto> _waiting => _active.Where(x => x.Status == "Waiting").ToList();
+    private List<TokenDto> _reserved => _active.Where(x => x.Status == "Reserved").ToList();
     private CounterDto? _counter => _venue?.Counters.FirstOrDefault(c => c.Id == _counterId);
     private bool UsesTables => _counter?.UsesTables == true;
 
@@ -287,6 +399,9 @@
             _active = (await Api.GetActiveAsync(_counterId)).ToList();
             _tables = UsesTables ? (await Api.GetTablesAsync(_counterId)).ToList() : new();
             _notes = (await Api.GetNotificationsAsync()).ToList();
+            _report = await Api.GetReportAsync(_counterId);
+            if (_chatTokenId != Guid.Empty)
+                _chat = (await Api.GetStaffMessagesAsync(_chatTokenId)).ToList();
             _error = null;
         }
         catch (Exception ex) { _error = ex.Message; }
@@ -311,6 +426,22 @@
         {
             await Api.WalkInAsync(_counterId, _walkIn);
             _walkIn = new WalkInFormModel { PartySize = UsesTables ? 2 : 1 };
+            await LoadVenueAsync(keepSelection: true);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task ReserveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (_reserve.ReservedForLocal == default)
+                _reserve.ReservedForLocal = DateTime.Now.AddHours(1);
+            await Api.StaffReserveAsync(_counterId, _reserve);
+            _reserve = new WalkInFormModel { PartySize = UsesTables ? 2 : 1, ReservedForLocal = DateTime.Now.AddHours(1) };
             await LoadVenueAsync(keepSelection: true);
             await RefreshQueueAsync();
         }
@@ -421,6 +552,49 @@
             await RefreshQueueAsync();
         }
         catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CheckInAsync(Guid id)
+    {
+        try { await Api.CheckInAsync(id); await RefreshQueueAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task NoShowAsync(Guid id)
+    {
+        try { await Api.NoShowAsync(id); await RefreshQueueAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task OpenChatAsync(Guid id)
+    {
+        _chatTokenId = id;
+        try { _chat = (await Api.GetStaffMessagesAsync(id)).ToList(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SendChatAsync()
+    {
+        if (_chatTokenId == Guid.Empty || string.IsNullOrWhiteSpace(_chatBody)) return;
+        try
+        {
+            await Api.SendHostMessageAsync(_chatTokenId, _chatBody);
+            _chatBody = string.Empty;
+            _chat = (await Api.GetStaffMessagesAsync(_chatTokenId)).ToList();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task LoadHistoryAsync()
+    {
+        try { _history = await Api.GetGuestHistoryAsync(_historyPhone); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private static string GuestBits(TokenDto token)
+    {
+        var bits = new[] { token.Preferences, token.Notes }.Where(x => !string.IsNullOrWhiteSpace(x));
+        return string.Join(" · ", bits);
     }
 
     private async Task RecallAsync(Guid id)

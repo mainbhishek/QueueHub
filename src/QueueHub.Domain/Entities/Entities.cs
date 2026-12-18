@@ -50,9 +50,24 @@ public class QueueToken
     public string Status { get; set; } = TokenStatuses.Waiting;
     public int PartySize { get; set; } = 1;
     public Guid? TableId { get; set; }
+    public string Notes { get; set; } = string.Empty;
+    public string Preferences { get; set; } = string.Empty;
+    public string Source { get; set; } = TokenSources.Online;
+    public DateTime? ReservedForUtc { get; set; }
+    public DateTime? CheckedInAtUtc { get; set; }
     public DateTime IssuedAtUtc { get; set; }
     public DateTime? CalledAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
+}
+
+public class GuestMessage
+{
+    public Guid Id { get; set; }
+    public Guid TokenId { get; set; }
+    public Guid VenueId { get; set; }
+    public string Direction { get; set; } = MessageDirections.Guest;
+    public string Body { get; set; } = string.Empty;
+    public DateTime SentAtUtc { get; set; }
 }
 
 public class StaffUser
@@ -87,11 +102,27 @@ public static class VenueTypes
 
 public static class TokenStatuses
 {
+    public const string Reserved = "Reserved";
     public const string Waiting = "Waiting";
     public const string Serving = "Serving";
     public const string Completed = "Completed";
     public const string Skipped = "Skipped";
     public const string Cancelled = "Cancelled";
+    public const string NoShow = "NoShow";
+}
+
+public static class TokenSources
+{
+    public const string Online = "Online";
+    public const string WalkIn = "WalkIn";
+    public const string Reservation = "Reservation";
+    public const string Kiosk = "Kiosk";
+}
+
+public static class MessageDirections
+{
+    public const string Guest = "Guest";
+    public const string Host = "Host";
 }
 
 public static class NotifyChannels

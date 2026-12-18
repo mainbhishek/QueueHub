@@ -13,6 +13,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<QueueToken> Tokens => Set<QueueToken>();
     public DbSet<StaffUser> StaffUsers => Set<StaffUser>();
     public DbSet<NotificationLog> NotificationLogs => Set<NotificationLog>();
+    public DbSet<GuestMessage> GuestMessages => Set<GuestMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -50,7 +51,18 @@ public sealed class AppDbContext : DbContext
             e.Property(x => x.Phone).HasMaxLength(20);
             e.Property(x => x.NotifyChannel).HasMaxLength(20);
             e.Property(x => x.Status).HasMaxLength(20);
+            e.Property(x => x.Notes).HasMaxLength(200);
+            e.Property(x => x.Preferences).HasMaxLength(120);
+            e.Property(x => x.Source).HasMaxLength(20);
             e.HasOne(x => x.Counter).WithMany().HasForeignKey(x => x.CounterId);
+        });
+
+        modelBuilder.Entity<GuestMessage>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Direction).HasMaxLength(20);
+            e.Property(x => x.Body).HasMaxLength(500);
+            e.HasIndex(x => new { x.TokenId, x.SentAtUtc });
         });
 
         modelBuilder.Entity<StaffUser>(e =>

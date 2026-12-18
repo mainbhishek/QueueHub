@@ -18,6 +18,10 @@
             <a href="/">Venues</a>
             <a href="/track">Find token</a>
             <a href="/staff">Staff</a>
+            @if (_isAdmin)
+            {
+                <a href="/setup">Setup</a>
+            }
             @if (_signedIn)
             {
                 <button class="btn btn-ghost" type="button" @onclick="SignOutAsync">Sign out</button>
@@ -36,6 +40,7 @@
 
 @code {
     private bool _signedIn;
+    private bool _isAdmin;
 
     protected override async Task OnInitializedAsync()
     {
@@ -53,6 +58,7 @@
     {
         var state = await Auth.GetAuthenticationStateAsync();
         _signedIn = state.User.Identity?.IsAuthenticated == true;
+        _isAdmin = state.User.IsInRole("Admin");
     }
 
     private async Task SignOutAsync()

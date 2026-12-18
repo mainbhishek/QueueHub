@@ -28,6 +28,25 @@ public static class SchemaPatch
         await AddColumnIfMissingAsync(db, "Tokens", "PartySize", "INTEGER NOT NULL DEFAULT 1");
         await AddColumnIfMissingAsync(db, "Tokens", "TableId", "TEXT NULL");
         await AddColumnIfMissingAsync(db, "DiningTables", "IsCleaning", "INTEGER NOT NULL DEFAULT 0");
+        await AddColumnIfMissingAsync(db, "Tokens", "Notes", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissingAsync(db, "Tokens", "Preferences", "TEXT NOT NULL DEFAULT ''");
+        await AddColumnIfMissingAsync(db, "Tokens", "Source", "TEXT NOT NULL DEFAULT 'Online'");
+        await AddColumnIfMissingAsync(db, "Tokens", "ReservedForUtc", "TEXT NULL");
+        await AddColumnIfMissingAsync(db, "Tokens", "CheckedInAtUtc", "TEXT NULL");
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS GuestMessages (
+                Id TEXT NOT NULL CONSTRAINT PK_GuestMessages PRIMARY KEY,
+                TokenId TEXT NOT NULL,
+                VenueId TEXT NOT NULL,
+                Direction TEXT NOT NULL,
+                Body TEXT NOT NULL,
+                SentAtUtc TEXT NOT NULL
+            );
+            """);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE INDEX IF NOT EXISTS IX_GuestMessages_TokenId_SentAtUtc
+            ON GuestMessages (TokenId, SentAtUtc);
+            """);
     }
 
     private static async Task AddColumnIfMissingAsync(AppDbContext db, string table, string column, string definition)

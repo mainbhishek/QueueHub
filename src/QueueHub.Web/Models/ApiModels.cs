@@ -65,8 +65,42 @@ public sealed class TokenDto
     public bool UsesTables { get; set; }
     public string? TableName { get; set; }
     public int TableCapacity { get; set; }
+    public string Notes { get; set; } = string.Empty;
+    public string Preferences { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
+    public DateTime? ReservedForUtc { get; set; }
+    public DateTime? CheckedInAtUtc { get; set; }
     public DateTime IssuedAtUtc { get; set; }
     public DateTime? CalledAtUtc { get; set; }
+}
+
+public sealed class GuestMessageDto
+{
+    public Guid Id { get; set; }
+    public Guid TokenId { get; set; }
+    public string Direction { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public DateTime SentAtUtc { get; set; }
+}
+
+public sealed class QueueReportDto
+{
+    public int CompletedVisits { get; set; }
+    public int Covers { get; set; }
+    public int NoShows { get; set; }
+    public int Reservations { get; set; }
+    public int AverageWaitMinutes { get; set; }
+    public int HistoricalWaitMinutes { get; set; }
+    public string PosNote { get; set; } = string.Empty;
+}
+
+public sealed class GuestHistoryDto
+{
+    public string Phone { get; set; } = string.Empty;
+    public int Visits { get; set; }
+    public string? LastNotes { get; set; }
+    public string? LastPreferences { get; set; }
+    public List<TokenDto> Recent { get; set; } = new();
 }
 
 public sealed class TokenLookupResult
@@ -144,6 +178,7 @@ public sealed class WaitQuoteDto
     public int PartySize { get; set; }
     public int EstimatedWaitMinutes { get; set; }
     public int FreeTables { get; set; }
+    public int HistoricalWaitMinutes { get; set; }
 }
 
 public sealed class WalkInFormModel
@@ -152,6 +187,9 @@ public sealed class WalkInFormModel
     public string Phone { get; set; } = string.Empty;
     public string NotifyChannel { get; set; } = "WhatsApp";
     public int PartySize { get; set; } = 2;
+    public string Notes { get; set; } = string.Empty;
+    public string Preferences { get; set; } = string.Empty;
+    public DateTime ReservedForLocal { get; set; } = DateTime.Now.AddHours(1);
 }
 
 public sealed class JoinFormModel
@@ -161,6 +199,22 @@ public sealed class JoinFormModel
     [Required, MinLength(10), MaxLength(15)] public string Phone { get; set; } = string.Empty; // 10-digit or with country code
     [Required] public string NotifyChannel { get; set; } = "WhatsApp";
     [Range(1, 12)] public int PartySize { get; set; } = 2;
+    [MaxLength(200)] public string Notes { get; set; } = string.Empty;
+    [MaxLength(120)] public string Preferences { get; set; } = string.Empty;
+    public DateTime ReservedForLocal { get; set; } = DateTime.Now.AddHours(2);
+}
+
+public sealed class VenueSetupModel
+{
+    public string Name { get; set; } = string.Empty;
+    public string Type { get; set; } = "Restaurant";
+    public string City { get; set; } = string.Empty;
+    public string CounterName { get; set; } = string.Empty;
+    public string Prefix { get; set; } = "A";
+    public bool UsesTables { get; set; }
+    public string StaffEmail { get; set; } = string.Empty;
+    public string StaffPassword { get; set; } = string.Empty;
+    public string StaffName { get; set; } = string.Empty;
 }
 
 public sealed class StaffProfile

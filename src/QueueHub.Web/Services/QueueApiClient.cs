@@ -26,8 +26,46 @@ public sealed class QueueApiClient
             m.CustomerName,
             m.Phone,
             m.NotifyChannel,
-            m.PartySize
+            m.PartySize,
+            m.Notes,
+            m.Preferences,
+            FromKiosk = false
         }));
+
+    public Task<TokenDto> KioskIssueAsync(JoinFormModel m) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync("api/tokens", new
+        {
+            m.CounterId,
+            m.CustomerName,
+            m.Phone,
+            m.NotifyChannel,
+            m.PartySize,
+            m.Notes,
+            m.Preferences,
+            FromKiosk = true
+        }));
+
+    public Task<TokenDto> ReserveAsync(JoinFormModel m) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync("api/tokens/reserve", new
+        {
+            m.CounterId,
+            m.CustomerName,
+            m.Phone,
+            m.NotifyChannel,
+            m.PartySize,
+            m.Notes,
+            m.Preferences,
+            ReservedForUtc = ToUtc(m.ReservedForLocal)
+        }));
+
+    public Task<TokenDto> KioskCheckInAsync(string slug, string phone) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync("api/tokens/kiosk-check-in", new { venueSlug = slug, phone }));
+
+    public async Task<IReadOnlyList<GuestMessageDto>> GetGuestMessagesAsync(Guid id) =>
+        await SendAsync<List<GuestMessageDto>>(() => _http.GetAsync($"api/tokens/{id}/messages"));
+
+    public Task<GuestMessageDto> SendGuestMessageAsync(Guid id, string body) =>
+        SendAsync<GuestMessageDto>(() => _http.PostAsJsonAsync($"api/tokens/{id}/messages", new { body }));
 
     public Task<TokenDto> GetTokenAsync(Guid id) =>
         SendAsync<TokenDto>(() => _http.GetAsync($"api/tokens/{id}"));
@@ -65,8 +103,74 @@ public sealed class QueueApiClient
             form.CustomerName,
             form.Phone,
             form.NotifyChannel,
-            form.PartySize
+            form.PartySize,
+            form.Notes,
+            form.Preferences
         }));
+
+    public Task<TokenDto> StaffReserveAsync(Guid counterId, WalkInFormModel form) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync($"api/staff/counters/{counterId}/reserve", new
+        {
+            CounterId = counterId,
+            form.CustomerName,
+            form.Phone,
+            form.NotifyChannel,
+            form.PartySize,
+            form.Notes,
+            form.Preferences,
+            ReservedForUtc = ToUtc(form.ReservedForLocal)
+        }));
+
+    public Task<QueueReportDto> GetReportAsync(Guid counterId) =>
+        SendAsync<QueueReportDto>(() => _http.GetAsync($"api/staff/counters/{counterId}/report"));
+
+    public Task<GuestHistoryDto> GetGuestHistoryAsync(string phone) =>
+        SendAsync<GuestHistoryDto>(() => _http.GetAsync($"api/staff/guests?phone={Uri.EscapeDataString(phone)}"));
+
+    public Task<TokenDto> CheckInAsync(Guid tokenId) =>
+        SendAsync<TokenDto>(() => _http.PostAsync($"api/staff/tokens/{tokenId}/check-in", null));
+
+    public Task<TokenDto> NoShowAsync(Guid tokenId) =>
+        SendAsync<TokenDto>(() => _http.PostAsync($"api/staff/tokens/{tokenId}/no-show", null));
+
+    public Task<TokenDto> UpdateNotesAsync(Guid tokenId, string notes, string preferences) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync($"api/staff/tokens/{tokenId}/notes", new { notes, preferences }));
+
+    public async Task<IReadOnlyList<GuestMessageDto>> GetStaffMessagesAsync(Guid tokenId) =>
+        await SendAsync<List<GuestMessageDto>>(() => _http.GetAsync($"api/staff/tokens/{tokenId}/messages"));
+
+    public Task<GuestMessageDto> SendHostMessageAsync(Guid tokenId, string body) =>
+        SendAsync<GuestMessageDto>(() => _http.PostAsJsonAsync($"api/staff/tokens/{tokenId}/messages", new { body }));
+
+    public async Task<IReadOnlyList<VenueDto>> GetAdminVenuesAsync() =>
+        await SendAsync<List<VenueDto>>(() => _http.GetAsync("api/admin/venues"));
+
+    public Task<VenueDto> CreateVenueAsync(VenueSetupModel model) =>
+        SendAsync<VenueDto>(() => _http.PostAsJsonAsync("api/admin/venues", new { model.Name, model.Type, model.City }));
+
+    public Task<CounterDto> CreateCounterAsync(Guid venueId, VenueSetupModel model) =>
+        SendAsync<CounterDto>(() => _http.PostAsJsonAsync($"api/admin/venues/{venueId}/counters", new
+        {
+            Name = model.CounterName,
+            model.Prefix,
+            model.UsesTables,
+            TurnMinutes = model.UsesTables ? 45 : 4
+        }));
+
+    public Task<AuthResponseDto> CreateStaffAsync(Guid venueId, VenueSetupModel model) =>
+        SendAsync<AuthResponseDto>(() => _http.PostAsJsonAsync($"api/admin/venues/{venueId}/staff", new
+        {
+            Email = model.StaffEmail,
+            Password = model.StaffPassword,
+            DisplayName = model.StaffName
+        }));
+
+    private static DateTime ToUtc(DateTime local)
+    {
+        if (local == default)
+            throw new ApiClientException(400, "Choose a reservation time.");
+        return DateTime.SpecifyKind(local, DateTimeKind.Local).ToUniversalTime();
+    }
 
     public Task<CounterDto> SetOnlineJoinAsync(Guid counterId, bool open) =>
         SendAsync<CounterDto>(() => _http.PostAsJsonAsync($"api/staff/counters/{counterId}/online-join", new { open }));

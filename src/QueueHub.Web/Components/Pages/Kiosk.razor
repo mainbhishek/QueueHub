@@ -1,0 +1,98 @@
+@page "/kiosk/{Slug}"
+@inject QueueApiClient Api
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+
+<PageTitle>Door kiosk · QueueHub</PageTitle>
+
+@if (_venue is null && string.IsNullOrWhiteSpace(_error))
+{
+    <p class="muted">Loading kiosk…</p>
+}
+else if (_venue is null)
+{
+    <div class="alert">@_error</div>
+}
+else
+{
+    <section class="panel join-panel kiosk-panel">
+        <p class="eyebrow">DOOR KIOSK · @_venue.City</p>
+        <h1>@_venue.Name</h1>
+        <p class="lead">Check in a reservation with the mobile number, or take a walk-in token at the door.</p>
+
+        <h2>Check in a reservation</h2>
+        <div class="host-form">
+            <input class="input" placeholder="Reservation mobile" @bind="_checkInPhone" />
+            <button class="btn btn-primary" type="button" @onclick="CheckInAsync" disabled="@_busy">Check in</button>
+        </div>
+
+        <h2>Walk-in at the door</h2>
+        <div class="counter-pick">
+            @foreach (var c in _venue.Counters.Where(x => x.IsOpen))
+            {
+                <button type="button" class="pick @(_walkIn.CounterId == c.Id ? "active" : "")" @onclick="() => _walkIn.CounterId = c.Id">
+                    <strong>@c.Name</strong>
+                    <span>@(c.UsesTables ? $"{c.FreeTables} tables free" : $"{c.WaitingCount} waiting")</span>
+                </button>
+            }
+        </div>
+        <div class="field"><label>Name</label><input class="input" @bind="_walkIn.CustomerName" /></div>
+        @if (Selected?.UsesTables == true)
+        {
+            <div class="field"><label>People</label><input class="input" type="number" min="1" max="12" @bind="_walkIn.PartySize" /></div>
+        }
+        <div class="field"><label>Mobile</label><input class="input" @bind="_walkIn.Phone" /></div>
+        <div class="field"><label>Notes</label><input class="input" @bind="_walkIn.Notes" placeholder="Birthday, high chair, outdoor seating" /></div>
+        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+        <button class="btn btn-primary btn-block" type="button" @onclick="WalkInAsync" disabled="@_busy">Take a token</button>
+    </section>
+}
+
+@code {
+    [Parameter] public string Slug { get; set; } = string.Empty;
+    private VenueDto? _venue;
+    private JoinFormModel _walkIn = new();
+    private string _checkInPhone = string.Empty;
+    private string? _error;
+    private bool _busy;
+    private CounterDto? Selected => _venue?.Counters.FirstOrDefault(c => c.Id == _walkIn.CounterId);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            _venue = await Api.GetVenueAsync(Slug);
+            _walkIn.CounterId = _venue.Counters.FirstOrDefault(c => c.IsOpen)?.Id ?? Guid.Empty;
+            _error = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CheckInAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var token = await Api.KioskCheckInAsync(Slug, _checkInPhone);
+            try { await Js.InvokeVoidAsync("queueHub.saveToken", token.Id, token.TokenNumber); } catch { }
+            Nav.NavigateTo($"/t/{token.Id}");
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task WalkInAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var token = await Api.KioskIssueAsync(_walkIn);
+            try { await Js.InvokeVoidAsync("queueHub.saveToken", token.Id, token.TokenNumber); } catch { }
+            Nav.NavigateTo($"/t/{token.Id}");
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+}

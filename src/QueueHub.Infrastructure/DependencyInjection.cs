@@ -25,6 +25,7 @@ public static class DependencyInjection
         services.AddScoped<ITokenRepository, TokenRepository>();
         services.AddScoped<IStaffRepository, StaffRepository>();
         services.AddScoped<INotificationLogRepository, NotificationLogRepository>();
+        services.AddScoped<IGuestMessageRepository, GuestMessageRepository>();
         services.AddSingleton<IPasswordHasher, BcryptPasswordHasher>();
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
         services.AddSingleton<IPublicSiteLinks, PublicSiteLinks>();
@@ -132,6 +133,19 @@ public static class DependencyInjection
                 Prefix = "RCP",
                 NextNumber = 1,
                 IsOpen = true
+            });
+        }
+
+        if (!await db.StaffUsers.AnyAsync(x => x.Email == "admin@queue.local"))
+        {
+            db.StaffUsers.Add(new StaffUser
+            {
+                Id = Guid.Parse("c4444444-4444-4444-4444-444444444444"),
+                VenueId = Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                Email = "admin@queue.local",
+                DisplayName = "QueueHub Admin",
+                PasswordHash = hasher.Hash("Admin123!"),
+                Role = StaffRoles.Admin
             });
         }
 

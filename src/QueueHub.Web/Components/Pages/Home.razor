@@ -83,6 +83,7 @@ else
                 </ul>
                 <div class="actions">
                     <a class="btn btn-primary" href="/v/@venue.Slug">Get token</a>
+                    <a class="btn btn-ghost" href="/kiosk/@venue.Slug">Door kiosk</a>
                     @foreach (var c in venue.Counters)
                     {
                         <a class="btn btn-ghost" href="/display/@c.Id">@c.Name board</a>
@@ -132,7 +133,7 @@ else
             if (_saved is not null)
             {
                 _savedLive = await Api.GetTokenAsync(_saved.Id);
-                if (_savedLive.Status is not ("Waiting" or "Serving"))
+                if (_savedLive.Status is not ("Waiting" or "Serving" or "Reserved"))
                 {
                     await Js.InvokeVoidAsync("queueHub.clearToken");
                     _saved = null;

@@ -1,6 +1,7 @@
 using QueueHub.Application.Common.Exceptions;
 using QueueHub.Application.Common.Interfaces;
 using QueueHub.Domain.Entities;
+using System.Text.RegularExpressions;
 
 namespace QueueHub.Application.Queues;
 
@@ -8,7 +9,21 @@ public interface IQueueService
 {
     Task<IReadOnlyList<VenueDto>> ListVenuesAsync(CancellationToken ct = default);
     Task<VenueDto> GetVenueAsync(string slug, CancellationToken ct = default);
-    Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default, bool staffWalkIn = false, bool autoSeat = true);
+    Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default, bool staffWalkIn = false, bool autoSeat = true, bool onSite = false);
+    Task<TokenDto> ReserveAsync(ReserveRequest request, CancellationToken ct = default, bool staffBooking = false, Guid? staffVenueId = null);
+    Task<TokenDto> CheckInAsync(Guid tokenId, Guid? staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> KioskCheckInAsync(KioskCheckInRequest request, CancellationToken ct = default);
+    Task<TokenDto> MarkNoShowAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> UpdateNotesAsync(Guid tokenId, NotesRequest request, Guid staffVenueId, CancellationToken ct = default);
+    Task<IReadOnlyList<GuestMessageDto>> ListMessagesAsync(Guid tokenId, Guid? staffVenueId, CancellationToken ct = default);
+    Task<GuestMessageDto> SendGuestMessageAsync(Guid tokenId, string body, CancellationToken ct = default);
+    Task<GuestMessageDto> SendHostMessageAsync(Guid tokenId, string body, Guid staffVenueId, CancellationToken ct = default);
+    Task<GuestMessageDto?> ReceiveInboundAsync(string phone, string body, CancellationToken ct = default);
+    Task<QueueReportDto> GetReportAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
+    Task<GuestHistoryDto> GetGuestHistoryAsync(string phone, Guid staffVenueId, CancellationToken ct = default);
+    Task<VenueDto> CreateVenueAsync(CreateVenueRequest request, CancellationToken ct = default);
+    Task<CounterDto> CreateCounterAsync(Guid venueId, CreateCounterRequest request, CancellationToken ct = default);
+    Task<AuthResponse> CreateStaffAsync(Guid venueId, CreateStaffRequest request, CancellationToken ct = default);
     Task<TokenDto> WalkInAsync(Guid counterId, WalkInRequest request, Guid staffVenueId, CancellationToken ct = default);
     Task<WaitQuoteDto> QuoteWaitAsync(Guid counterId, int partySize, CancellationToken ct = default);
     Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default);
@@ -39,6 +54,9 @@ public sealed class QueueService : IQueueService
     private readonly ITableRepository _tables;
     private readonly ITokenRepository _tokens;
     private readonly INotificationLogRepository _logs;
+    private readonly IGuestMessageRepository _messages;
+    private readonly IStaffRepository _staff;
+    private readonly IPasswordHasher _hasher;
     private readonly INotificationSender _sender;
     private readonly INotificationStatus _notifyStatus;
     private readonly IQueueRealtime _realtime;
@@ -50,6 +68,9 @@ public sealed class QueueService : IQueueService
         ITableRepository tables,
         ITokenRepository tokens,
         INotificationLogRepository logs,
+        IGuestMessageRepository messages,
+        IStaffRepository staff,
+        IPasswordHasher hasher,
         INotificationSender sender,
         INotificationStatus notifyStatus,
         IQueueRealtime realtime,
@@ -60,6 +81,9 @@ public sealed class QueueService : IQueueService
         _tables = tables;
         _tokens = tokens;
         _logs = logs;
+        _messages = messages;
+        _staff = staff;
+        _hasher = hasher;
         _sender = sender;
         _notifyStatus = notifyStatus;
         _realtime = realtime;
@@ -80,12 +104,12 @@ public sealed class QueueService : IQueueService
         return await MapVenueAsync(venue, ct);
     }
 
-    public async Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default, bool staffWalkIn = false, bool autoSeat = true)
+    public async Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default, bool staffWalkIn = false, bool autoSeat = true, bool onSite = false)
     {
         var counter = await _counters.GetByIdAsync(request.CounterId, ct)
             ?? throw new NotFoundException("Counter not found.");
         if (!counter.IsOpen) throw new ValidationAppException("This counter is closed.");
-        if (!staffWalkIn && !counter.OnlineJoinOpen)
+        if (!staffWalkIn && !onSite && !counter.OnlineJoinOpen)
             throw new ValidationAppException("Online joining is paused. Please see the host.");
         if (request.NotifyChannel is not (NotifyChannels.WhatsApp or NotifyChannels.Sms))
             throw new ValidationAppException("Notify channel must be WhatsApp or SMS.");
@@ -115,6 +139,10 @@ public sealed class QueueService : IQueueService
             NotifyChannel = request.NotifyChannel,
             Status = TokenStatuses.Waiting,
             PartySize = partySize,
+            Notes = CleanText(request.Notes, 200),
+            Preferences = CleanText(request.Preferences, 120),
+            Source = staffWalkIn ? TokenSources.WalkIn : request.FromKiosk || onSite ? TokenSources.Kiosk : TokenSources.Online,
+            CheckedInAtUtc = DateTime.UtcNow,
             IssuedAtUtc = DateTime.UtcNow
         };
         await _tokens.AddAsync(token, ct);
@@ -152,7 +180,9 @@ public sealed class QueueService : IQueueService
             CustomerName = request.CustomerName,
             Phone = request.Phone,
             NotifyChannel = request.NotifyChannel,
-            PartySize = request.PartySize
+            PartySize = request.PartySize,
+            Notes = request.Notes,
+            Preferences = request.Preferences
         }, ct, staffWalkIn: true, autoSeat: false);
     }
 
@@ -166,7 +196,8 @@ public sealed class QueueService : IQueueService
             CounterId = counter.Id,
             PartySize = size,
             EstimatedWaitMinutes = await QuoteMinutesAsync(counter, size, null, ct),
-            FreeTables = tables.Count(CanSeat)
+            FreeTables = tables.Count(CanSeat),
+            HistoricalWaitMinutes = await HistoricalWaitMinutesAsync(counter.Id, ct)
         };
     }
 
@@ -305,8 +336,8 @@ public sealed class QueueService : IQueueService
         var counter = token.Counter ?? await RequireCounterAsync(token.CounterId, ct);
         if (!counter.UsesTables)
             throw new ConflictException("Party size applies to dining tables.");
-        if (token.Status is not (TokenStatuses.Waiting or TokenStatuses.Serving))
-            throw new ConflictException("Only a waiting or seated party can change size.");
+        if (token.Status is not (TokenStatuses.Waiting or TokenStatuses.Serving or TokenStatuses.Reserved))
+            throw new ConflictException("Only a reserved, waiting, or seated party can change size.");
         if (partySize is < 1 or > 12)
             throw new ValidationAppException("Enter how many people are in the party.");
 
@@ -476,8 +507,8 @@ public sealed class QueueService : IQueueService
     public async Task<TokenDto> CancelAsync(Guid tokenId, CancellationToken ct = default)
     {
         var token = await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
-        if (token.Status != TokenStatuses.Waiting)
-            throw new ConflictException("Only waiting tokens can be cancelled.");
+        if (token.Status is not (TokenStatuses.Waiting or TokenStatuses.Reserved))
+            throw new ConflictException("Only a waiting party or a reservation can be cancelled.");
         token.Status = TokenStatuses.Cancelled;
         token.CompletedAtUtc = DateTime.UtcNow;
         await _tokens.SaveChangesAsync(ct);
@@ -490,7 +521,7 @@ public sealed class QueueService : IQueueService
     public async Task<IReadOnlyList<TokenDto>> ListActiveAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default)
     {
         await RequireStaffCounter(counterId, staffVenueId, ct);
-        var list = await _tokens.ListActiveByCounterAsync(counterId, ct);
+        var list = await _tokens.ListHostBookAsync(counterId, ct);
         var mapped = new List<TokenDto>();
         foreach (var t in list) mapped.Add(await MapTokenAsync(t, ct, includePrivate: true));
         return mapped;
@@ -666,6 +697,11 @@ public sealed class QueueService : IQueueService
             UsesTables = counter?.UsesTables == true,
             TableName = table?.Name,
             TableCapacity = table?.Capacity ?? 0,
+            Notes = t.Notes,
+            Preferences = t.Preferences,
+            Source = string.IsNullOrWhiteSpace(t.Source) ? TokenSources.Online : t.Source,
+            ReservedForUtc = t.ReservedForUtc,
+            CheckedInAtUtc = t.CheckedInAtUtc,
             IssuedAtUtc = t.IssuedAtUtc,
             CalledAtUtc = t.CalledAtUtc
         };
@@ -780,7 +816,20 @@ public sealed class QueueService : IQueueService
 
         foreach (var party in active.Where(x => x.Status == TokenStatuses.Waiting && (sequence is null || x.Sequence < sequence)).OrderBy(x => x.Sequence))
             Seat(party.PartySize);
-        return Seat(Math.Max(1, partySize));
+        var model = Seat(Math.Max(1, partySize));
+        var historical = await HistoricalWaitMinutesAsync(counter.Id, ct);
+        if (historical <= 0) return model;
+        return (int)Math.Round(model * 0.6 + historical * 0.4);
+    }
+
+    private async Task<int> HistoricalWaitMinutesAsync(Guid counterId, CancellationToken ct)
+    {
+        var completed = await _tokens.ListCompletedSinceAsync(counterId, DateTime.UtcNow.AddDays(-14), ct);
+        var waits = completed
+            .Where(x => x.CalledAtUtc is not null)
+            .Select(x => Math.Max(0, (int)(x.CalledAtUtc!.Value - (x.CheckedInAtUtc ?? x.IssuedAtUtc)).TotalMinutes))
+            .ToList();
+        return waits.Count < 5 ? 0 : (int)Math.Round(waits.Average());
     }
 
     private async Task<DiningTable> RequireStaffTable(Guid tableId, Guid staffVenueId, CancellationToken ct)
@@ -855,5 +904,320 @@ public sealed class QueueService : IQueueService
     {
         if (string.IsNullOrWhiteSpace(phone) || phone.Length < 4) return "****";
         return new string('*', Math.Max(0, phone.Length - 4)) + phone[^4..];
+    }
+
+    public async Task<TokenDto> ReserveAsync(ReserveRequest request, CancellationToken ct = default, bool staffBooking = false, Guid? staffVenueId = null)
+    {
+        var counter = staffVenueId is Guid venueId
+            ? await RequireStaffCounter(request.CounterId, venueId, ct)
+            : await _counters.GetByIdAsync(request.CounterId, ct) ?? throw new NotFoundException("Counter not found.");
+        if (!counter.IsOpen) throw new ValidationAppException("This counter is closed.");
+        if (request.NotifyChannel is not (NotifyChannels.WhatsApp or NotifyChannels.Sms))
+            throw new ValidationAppException("Notify channel must be WhatsApp or SMS.");
+        var when = request.ReservedForUtc.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(request.ReservedForUtc, DateTimeKind.Local).ToUniversalTime()
+            : request.ReservedForUtc.ToUniversalTime();
+        if (when < DateTime.UtcNow.AddMinutes(-15) || when > DateTime.UtcNow.AddDays(30))
+            throw new ValidationAppException("Choose a reservation time from now up to 30 days ahead.");
+
+        var partySize = counter.UsesTables ? request.PartySize : 1;
+        if (counter.UsesTables)
+        {
+            if (partySize is < 1 or > 12)
+                throw new ValidationAppException("Enter how many people are in the party.");
+            var tables = await _tables.ListByCounterAsync(counter.Id, ct);
+            var largest = tables.Where(x => x.IsOpen).Select(x => x.Capacity).DefaultIfEmpty(0).Max();
+            if (largest == 0) throw new ValidationAppException("No tables are open at this counter.");
+            if (partySize > largest)
+                throw new ValidationAppException($"The largest table seats {largest}. Please ask the host for help.");
+        }
+
+        var seq = counter.NextNumber++;
+        var token = new QueueToken
+        {
+            Id = Guid.NewGuid(),
+            CounterId = counter.Id,
+            Sequence = seq,
+            TokenNumber = $"{counter.Prefix}-{seq:000}",
+            CustomerName = request.CustomerName.Trim(),
+            Phone = NormalizePhone(request.Phone),
+            NotifyChannel = request.NotifyChannel,
+            Status = TokenStatuses.Reserved,
+            PartySize = partySize,
+            Notes = CleanText(request.Notes, 200),
+            Preferences = CleanText(request.Preferences, 120),
+            Source = TokenSources.Reservation,
+            ReservedForUtc = when,
+            IssuedAtUtc = DateTime.UtcNow
+        };
+        await _tokens.AddAsync(token, ct);
+        await _counters.SaveChangesAsync(ct);
+        await NotifyAsync(token, $"{token.TokenNumber}: reservation saved for {when.ToLocalTime():ddd d MMM, h:mm tt}. Check in at the door when you arrive.", ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        return await MapTokenAsync(token, ct, includePrivate: staffBooking);
+    }
+
+    public async Task<TokenDto> CheckInAsync(Guid tokenId, Guid? staffVenueId, CancellationToken ct = default)
+    {
+        var token = staffVenueId is Guid venueId
+            ? await RequireStaffToken(tokenId, venueId, ct)
+            : await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
+        if (token.Status != TokenStatuses.Reserved)
+            throw new ConflictException("Only a reservation can be checked in.");
+        var counter = token.Counter ?? await RequireCounterAsync(token.CounterId, ct);
+        token.Status = TokenStatuses.Waiting;
+        token.Sequence = counter.NextNumber++;
+        token.CheckedInAtUtc = DateTime.UtcNow;
+        await _tokens.SaveChangesAsync(ct);
+        await _counters.SaveChangesAsync(ct);
+        await NotifyAsync(token, $"{token.TokenNumber}: you are checked in at {counter.Name}. Please keep this page open.", ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        var dto = await MapTokenAsync(token, ct, includePrivate: staffVenueId is not null);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
+        return dto;
+    }
+
+    public async Task<TokenDto> KioskCheckInAsync(KioskCheckInRequest request, CancellationToken ct = default)
+    {
+        var venue = await _venues.GetBySlugAsync(request.VenueSlug, ct) ?? throw new NotFoundException("Venue not found.");
+        var phone = NormalizePhone(request.Phone);
+        var reserved = await _tokens.FindReservedByPhoneAsync(venue.Id, phone, ct)
+            ?? throw new NotFoundException("No reservation matches that mobile number.");
+        return await CheckInAsync(reserved.Id, null, ct);
+    }
+
+    public async Task<TokenDto> MarkNoShowAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        if (token.Status != TokenStatuses.Reserved)
+            throw new ConflictException("Only a reservation can be marked as a no-show.");
+        token.Status = TokenStatuses.NoShow;
+        token.CompletedAtUtc = DateTime.UtcNow;
+        await _tokens.SaveChangesAsync(ct);
+        await NotifyAsync(token, $"{token.TokenNumber}: this reservation was marked as a no-show.", ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        return await MapTokenAsync(token, ct, includePrivate: true);
+    }
+
+    public async Task<TokenDto> UpdateNotesAsync(Guid tokenId, NotesRequest request, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        token.Notes = CleanText(request.Notes, 200);
+        token.Preferences = CleanText(request.Preferences, 120);
+        await _tokens.SaveChangesAsync(ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        return await MapTokenAsync(token, ct, includePrivate: true);
+    }
+
+    public async Task<IReadOnlyList<GuestMessageDto>> ListMessagesAsync(Guid tokenId, Guid? staffVenueId, CancellationToken ct = default)
+    {
+        if (staffVenueId is Guid venueId) await RequireStaffToken(tokenId, venueId, ct);
+        else _ = await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
+        return (await _messages.ListByTokenAsync(tokenId, ct)).Select(MapMessage).ToList();
+    }
+
+    public async Task<GuestMessageDto> SendGuestMessageAsync(Guid tokenId, string body, CancellationToken ct = default)
+    {
+        var token = await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
+        if (token.Status is TokenStatuses.Cancelled or TokenStatuses.Completed or TokenStatuses.Skipped or TokenStatuses.NoShow)
+            throw new ConflictException("This visit is closed.");
+        return await StoreMessageAsync(token, MessageDirections.Guest, body, ct);
+    }
+
+    public async Task<GuestMessageDto> SendHostMessageAsync(Guid tokenId, string body, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        var message = await StoreMessageAsync(token, MessageDirections.Host, body, ct);
+        await NotifyAsync(token, $"{token.TokenNumber}: host message — {message.Body}", ct);
+        return message;
+    }
+
+    public async Task<GuestMessageDto?> ReceiveInboundAsync(string phone, string body, CancellationToken ct = default)
+    {
+        var digits = new string((phone ?? string.Empty).Where(char.IsDigit).ToArray());
+        if (digits.Length < 10 || string.IsNullOrWhiteSpace(body)) return null;
+        var token = await _tokens.FindLatestOpenByPhoneAsync(digits, ct);
+        if (token is null) return null;
+        return await StoreMessageAsync(token, MessageDirections.Guest, body, ct);
+    }
+
+    public async Task<QueueReportDto> GetReportAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        await RequireStaffCounter(counterId, staffVenueId, ct);
+        var since = DateTime.UtcNow.AddDays(-14);
+        var tokens = await _tokens.ListVenueSinceAsync(staffVenueId, since, ct);
+        var scoped = tokens.Where(x => x.CounterId == counterId).ToList();
+        var completed = scoped.Where(x => x.Status == TokenStatuses.Completed).ToList();
+        var waits = completed.Where(x => x.CalledAtUtc is not null)
+            .Select(x => Math.Max(0, (int)(x.CalledAtUtc!.Value - (x.CheckedInAtUtc ?? x.IssuedAtUtc)).TotalMinutes))
+            .ToList();
+        return new QueueReportDto
+        {
+            CompletedVisits = completed.Count,
+            Covers = completed.Sum(x => Math.Max(1, x.PartySize)),
+            NoShows = scoped.Count(x => x.Status == TokenStatuses.NoShow),
+            Reservations = scoped.Count(x => x.Source == TokenSources.Reservation || x.ReservedForUtc is not null),
+            AverageWaitMinutes = waits.Count == 0 ? 0 : (int)Math.Round(waits.Average()),
+            HistoricalWaitMinutes = await HistoricalWaitMinutesAsync(counterId, ct)
+        };
+    }
+
+    public async Task<GuestHistoryDto> GetGuestHistoryAsync(string phone, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var digits = NormalizePhone(phone);
+        var history = await _tokens.ListHistoryByPhoneAsync(staffVenueId, digits, ct);
+        var recent = new List<TokenDto>();
+        foreach (var token in history)
+            recent.Add(await MapTokenAsync(token, ct, includePrivate: true));
+        var latest = history.FirstOrDefault();
+        return new GuestHistoryDto
+        {
+            Phone = digits,
+            Visits = history.Count(x => x.Status == TokenStatuses.Completed),
+            LastNotes = latest?.Notes,
+            LastPreferences = latest?.Preferences,
+            Recent = recent
+        };
+    }
+
+    public async Task<VenueDto> CreateVenueAsync(CreateVenueRequest request, CancellationToken ct = default)
+    {
+        var type = request.Type.Trim();
+        if (type is not (VenueTypes.Restaurant or VenueTypes.Hospital or VenueTypes.Hotel))
+            throw new ValidationAppException("Venue type must be Restaurant, Hospital, or Hotel.");
+        var name = request.Name.Trim();
+        if (name.Length < 2) throw new ValidationAppException("Enter a venue name.");
+        var slug = await UniqueSlugAsync(string.IsNullOrWhiteSpace(request.Slug) ? name : request.Slug, ct);
+        var venue = new Venue
+        {
+            Id = Guid.NewGuid(),
+            Name = name,
+            Slug = slug,
+            Type = type,
+            City = request.City.Trim(),
+            IsActive = true
+        };
+        await _venues.AddAsync(venue, ct);
+        var dining = type is VenueTypes.Restaurant or VenueTypes.Hotel;
+        var counter = new Counter
+        {
+            Id = Guid.NewGuid(),
+            VenueId = venue.Id,
+            Name = type == VenueTypes.Hospital ? "OPD desk" : type == VenueTypes.Hotel ? "Hotel restaurant" : "Dining hall",
+            Prefix = type == VenueTypes.Hospital ? "OPD" : type == VenueTypes.Hotel ? "HRS" : "DIN",
+            NextNumber = 1,
+            IsOpen = true,
+            UsesTables = dining,
+            TurnMinutes = dining ? 45 : 4
+        };
+        await _counters.AddAsync(counter, ct);
+        await _venues.SaveChangesAsync(ct);
+        if (dining)
+        {
+            await _tables.AddAsync(new DiningTable { Id = Guid.NewGuid(), VenueId = venue.Id, CounterId = counter.Id, Name = "T1", Capacity = 2, IsOpen = true }, ct);
+            await _tables.AddAsync(new DiningTable { Id = Guid.NewGuid(), VenueId = venue.Id, CounterId = counter.Id, Name = "T2", Capacity = 4, IsOpen = true }, ct);
+            await _tables.SaveChangesAsync(ct);
+        }
+        return await MapVenueAsync(venue, ct);
+    }
+
+    public async Task<CounterDto> CreateCounterAsync(Guid venueId, CreateCounterRequest request, CancellationToken ct = default)
+    {
+        var venue = await _venues.GetByIdAsync(venueId, ct) ?? throw new NotFoundException("Venue not found.");
+        var prefix = request.Prefix.Trim().ToUpperInvariant();
+        if (prefix.Length is < 1 or > 8) throw new ValidationAppException("Prefix must be 1 to 8 characters.");
+        var existing = await _counters.ListByVenueAsync(venue.Id, ct);
+        if (existing.Any(x => x.Prefix.Equals(prefix, StringComparison.OrdinalIgnoreCase)))
+            throw new ConflictException($"Prefix {prefix} is already used at this venue.");
+        var counter = new Counter
+        {
+            Id = Guid.NewGuid(),
+            VenueId = venue.Id,
+            Name = request.Name.Trim(),
+            Prefix = prefix,
+            NextNumber = 1,
+            IsOpen = true,
+            UsesTables = request.UsesTables,
+            TurnMinutes = request.TurnMinutes > 0 ? request.TurnMinutes : request.UsesTables ? 45 : 4
+        };
+        await _counters.AddAsync(counter, ct);
+        await _counters.SaveChangesAsync(ct);
+        var mapped = await MapVenueAsync(venue, ct);
+        return mapped.Counters.First(x => x.Id == counter.Id);
+    }
+
+    public async Task<AuthResponse> CreateStaffAsync(Guid venueId, CreateStaffRequest request, CancellationToken ct = default)
+    {
+        var venue = await _venues.GetByIdAsync(venueId, ct) ?? throw new NotFoundException("Venue not found.");
+        var email = request.Email.Trim().ToLowerInvariant();
+        if (await _staff.GetByEmailAsync(email, ct) is not null)
+            throw new ConflictException("That staff email is already in use.");
+        var user = new StaffUser
+        {
+            Id = Guid.NewGuid(),
+            VenueId = venue.Id,
+            Email = email,
+            DisplayName = request.DisplayName.Trim(),
+            PasswordHash = _hasher.Hash(request.Password),
+            Role = StaffRoles.Staff
+        };
+        await _staff.AddAsync(user, ct);
+        await _staff.SaveChangesAsync(ct);
+        return new AuthResponse
+        {
+            UserId = user.Id,
+            VenueId = venue.Id,
+            Email = user.Email,
+            DisplayName = user.DisplayName,
+            Role = user.Role,
+            VenueName = venue.Name
+        };
+    }
+
+    private async Task<GuestMessageDto> StoreMessageAsync(QueueToken token, string direction, string body, CancellationToken ct)
+    {
+        var text = CleanText(body, 500);
+        if (text.Length == 0) throw new ValidationAppException("Enter a message.");
+        var counter = token.Counter ?? await RequireCounterAsync(token.CounterId, ct);
+        var message = new GuestMessage
+        {
+            Id = Guid.NewGuid(),
+            TokenId = token.Id,
+            VenueId = counter.VenueId,
+            Direction = direction,
+            Body = text,
+            SentAtUtc = DateTime.UtcNow
+        };
+        await _messages.AddAsync(message, ct);
+        await _messages.SaveChangesAsync(ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
+        return MapMessage(message);
+    }
+
+    private async Task<string> UniqueSlugAsync(string value, CancellationToken ct)
+    {
+        var slug = Regex.Replace(value.Trim().ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
+        if (string.IsNullOrWhiteSpace(slug)) slug = "venue";
+        var candidate = slug;
+        var n = 2;
+        while (await _venues.SlugExistsAsync(candidate, ct))
+            candidate = $"{slug}-{n++}";
+        return candidate;
+    }
+
+    private static GuestMessageDto MapMessage(GuestMessage message) => new()
+    {
+        Id = message.Id,
+        TokenId = message.TokenId,
+        Direction = message.Direction,
+        Body = message.Body,
+        SentAtUtc = message.SentAtUtc
+    };
+
+    private static string CleanText(string? value, int max)
+    {
+        var text = (value ?? string.Empty).Trim();
+        return text.Length <= max ? text : text[..max];
     }
 }

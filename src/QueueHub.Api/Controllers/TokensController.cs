@@ -16,8 +16,39 @@ public sealed class TokensController : ControllerBase
     public async Task<ActionResult<TokenDto>> Issue([FromBody] IssueTokenRequest request, CancellationToken ct)
     {
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
-        var token = await _queue.IssueAsync(request, ct);
+        var token = request.FromKiosk
+            ? await _queue.IssueAsync(request, ct, staffWalkIn: false, autoSeat: false, onSite: true)
+            : await _queue.IssueAsync(request, ct);
         return CreatedAtAction(nameof(Get), new { id = token.Id }, token);
+    }
+
+    [HttpPost("reserve")]
+    [EnableRateLimiting("public-write")]
+    public async Task<ActionResult<TokenDto>> Reserve([FromBody] ReserveRequest request, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        var token = await _queue.ReserveAsync(request, ct);
+        return CreatedAtAction(nameof(Get), new { id = token.Id }, token);
+    }
+
+    [HttpPost("kiosk-check-in")]
+    [EnableRateLimiting("public-write")]
+    public async Task<ActionResult<TokenDto>> KioskCheckIn([FromBody] KioskCheckInRequest request, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        return Ok(await _queue.KioskCheckInAsync(request, ct));
+    }
+
+    [HttpGet("{id:guid}/messages")]
+    public async Task<ActionResult<IReadOnlyList<GuestMessageDto>>> Messages(Guid id, CancellationToken ct)
+        => Ok(await _queue.ListMessagesAsync(id, null, ct));
+
+    [HttpPost("{id:guid}/messages")]
+    [EnableRateLimiting("public-write")]
+    public async Task<ActionResult<GuestMessageDto>> SendMessage(Guid id, [FromBody] GuestMessageRequest request, CancellationToken ct)
+    {
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        return Ok(await _queue.SendGuestMessageAsync(id, request.Body, ct));
     }
 
     [HttpPost("lookup")]

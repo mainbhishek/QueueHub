@@ -25,12 +25,15 @@ dotnet run --project src\QueueHub.Web\QueueHub.Web.csproj --launch-profile http
 | Spice Garden Restaurant | spice@queue.local | Spice123! |
 | CityCare Hospital | citycare@queue.local | Care123! |
 | Harbour Hotel | harbour@queue.local | Hotel123! |
+| Venue setup | admin@queue.local | Admin123! |
 
-Restaurant and hotel dining counters ask for party size. Each table has a seat count. Staff can add a walk-in, edit party size, seat a chosen table, pause online joining, and mark a table cleaning before it is ready again. Wait quotes use table size and the counter turn time.
+Restaurant and hotel dining counters ask for party size. Each table has a seat count. Staff can add a walk-in, edit party size, seat a chosen table, pause online joining, and mark a table cleaning before it is ready again. Wait quotes use table size, the counter turn time, and recent completed visits once five visits exist.
+
+Reservations sit on the same host book as walk-ins and stay off the waiting list until check-in. Guests can add notes such as a birthday, high chair, or outdoor seating. The token page and host console support two-way chat. A door kiosk checks in a reservation or issues a walk-in token. Reports show covers, no-shows, and wait time from QueueHub visits. Guest history is the visit record in QueueHub. An external POS is not connected. Admin setup can add a restaurant, hotel, or hospital without a code change.
 
 Set `PublicWebUrl` on the API and `PublicBaseUrl` on the web app, or `QUEUEHUB_PUBLIC_WEB_URL`, to the public site address before sharing QR codes. A phone cannot open a localhost QR.
 
-WhatsApp and SMS stay in demo mode until Twilio values are set in `appsettings.json` or as `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, and `TWILIO_SMS_FROM`.
+WhatsApp and SMS stay in demo mode until Twilio values are set in `appsettings.json` or as `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, and `TWILIO_SMS_FROM`. Two-way phone texting also needs a public API URL, with the Twilio inbound webhook pointed at `/api/notifications/inbound`. Until then, guest and host replies stay on the token page and staff console.
 
 ## Notifications
 

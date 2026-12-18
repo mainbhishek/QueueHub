@@ -30,6 +30,7 @@
             <button class="demo-chip" type="button" @onclick='() => Fill("spice@queue.local", "Spice123!")'>Restaurant</button>
             <button class="demo-chip" type="button" @onclick='() => Fill("citycare@queue.local", "Care123!")'>Hospital</button>
             <button class="demo-chip" type="button" @onclick='() => Fill("harbour@queue.local", "Hotel123!")'>Hotel</button>
+            <button class="demo-chip" type="button" @onclick='() => Fill("admin@queue.local", "Admin123!")'>Admin setup</button>
         </div>
     </div>
 </section>
@@ -90,7 +91,7 @@
                 Role = result.Role,
                 VenueName = result.VenueName
             });
-            Nav.NavigateTo(_returnUrl);
+            Nav.NavigateTo(result.Role == "Admin" && _returnUrl == "/staff" ? "/setup" : _returnUrl);
         }
         catch (ApiClientException ex) { _error = ex.Message; }
         catch (HttpRequestException) { _error = "Unable to reach the API. Start QueueHub.Api on http://localhost:5500."; }

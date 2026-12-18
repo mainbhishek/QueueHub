@@ -25,8 +25,18 @@ else
             <p class="eyebrow">@_venue.Type · @_venue.City</p>
             <h1>@_venue.Name</h1>
             <p class="lead">@(_venue.Type is "Restaurant" or "Hotel"
-                ? "Choose where you are going. Dining asks for party size so a table that fits can be allocated."
-                : "Choose the counter you are visiting. Your phone becomes the token.")</p>
+                ? "Join now, or reserve a later time. Dining asks for party size, notes, and seating preferences."
+                : "Join now, or reserve a later time. Your phone becomes the token.")</p>
+            <div class="channel-pick">
+                <button type="button" class="pick @(!_reserveMode ? "active" : "")" @onclick="() => _reserveMode = false">
+                    <strong>Join now</strong>
+                    <span>Take a place in the live queue</span>
+                </button>
+                <button type="button" class="pick @(_reserveMode ? "active" : "")" @onclick="() => _reserveMode = true">
+                    <strong>Reserve</strong>
+                    <span>Stay off the waiting list until check-in</span>
+                </button>
+            </div>
 
             @if (_status is not null)
             {
@@ -79,6 +89,27 @@ else
                         <ValidationMessage For="() => _model.PartySize" />
                     </div>
                 }
+                @if (_reserveMode)
+                {
+                    <div class="field">
+                        <label for="when">Reservation time</label>
+                        <InputDate id="when" class="input" Type="InputDateType.DateTimeLocal" @bind-Value="_model.ReservedForLocal" />
+                    </div>
+                }
+                <div class="field">
+                    <label for="notes">Notes</label>
+                    <InputText id="notes" class="input" @bind-Value="_model.Notes" placeholder="Birthday, high chair, allergy" />
+                </div>
+                <div class="field">
+                    <label for="pref">Seating preference</label>
+                    <InputSelect id="pref" class="input" @bind-Value="_model.Preferences">
+                        <option value="">No preference</option>
+                        <option>High chair</option>
+                        <option>Outdoor seating</option>
+                        <option>Quiet table</option>
+                        <option>Wheelchair access</option>
+                    </InputSelect>
+                </div>
                 <div class="field">
                     <label for="phone">Mobile number</label>
                     <InputText id="phone" class="input" @bind-Value="_model.Phone" placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" />
@@ -99,8 +130,8 @@ else
                     </div>
                 </div>
                 @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
-                <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty || SelectedCounter?.OnlineJoinOpen == false)">
-                    @(_busy ? "Issuing token…" : "Get my token")
+                <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty || (!_reserveMode && SelectedCounter?.OnlineJoinOpen == false))">
+                    @(_busy ? "Saving…" : _reserveMode ? "Save reservation" : "Get my token")
                 </button>
             </EditForm>
         </div>
@@ -120,9 +151,10 @@ else
     private VenueDto? _venue;
     private NotificationStatusDto? _status;
     private WaitQuoteDto? _quote;
-    private readonly JoinFormModel _model = new();
+    private readonly JoinFormModel _model = new() { ReservedForLocal = DateTime.Now.AddHours(2) };
     private string? _error;
     private bool _busy;
+    private bool _reserveMode;
     private CounterDto? SelectedCounter => _venue?.Counters.FirstOrDefault(c => c.Id == _model.CounterId);
     private string JoinPath => _model.CounterId == Guid.Empty
         ? $"/v/{_venue?.Slug ?? Slug}"
@@ -213,7 +245,7 @@ else
         _error = null;
         try
         {
-            var token = await Api.IssueTokenAsync(_model);
+            var token = _reserveMode ? await Api.ReserveAsync(_model) : await Api.IssueTokenAsync(_model);
             try { await Js.InvokeVoidAsync("queueHub.saveToken", token.Id, token.TokenNumber); } catch { }
             Nav.NavigateTo($"/t/{token.Id}");
         }
