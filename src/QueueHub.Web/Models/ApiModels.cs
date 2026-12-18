@@ -52,6 +52,15 @@ public sealed class DisplayBoardDto
     public List<TokenDto> Waiting { get; set; } = new();
 }
 
+public sealed class NotificationStatusDto
+{
+    public bool LiveDeliveryEnabled { get; set; }
+    public bool WhatsAppReady { get; set; }
+    public bool SmsReady { get; set; }
+    public string Mode { get; set; } = "Demo";
+    public string Detail { get; set; } = string.Empty;
+}
+
 public sealed class NotificationLogDto
 {
     public Guid Id { get; set; }
@@ -85,7 +94,7 @@ public sealed class JoinFormModel
 {
     [Required] public Guid CounterId { get; set; }
     [Required, MinLength(2), MaxLength(80)] public string CustomerName { get; set; } = string.Empty;
-    [Required, MinLength(10), MaxLength(15)] public string Phone { get; set; } = string.Empty;
+    [Required, MinLength(10), MaxLength(15)] public string Phone { get; set; } = string.Empty; // 10-digit or with country code
     [Required] public string NotifyChannel { get; set; } = "WhatsApp";
 }
 

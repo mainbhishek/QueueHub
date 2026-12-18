@@ -2,7 +2,9 @@
 
 Realtime token / queue management for **restaurants** and **hospitals**.
 
-Customers take a token, watch a live page, and get a **WhatsApp or SMS** when they are next and when it is their turn. Staff run a JWT console to call, recall, skip, and complete tokens. Public display boards update over SignalR.
+Customers take a token, watch a live page, and get turn alerts when they are next and when it is their turn. Staff run a JWT console to call, recall, skip, and complete tokens. Public display boards update over SignalR.
+
+Queue events and alerts are fully wired: issuing a token, calling next, skipping, and recalling all write to the customer inbox, staff outbox, and local notification log, and the token page updates live. WhatsApp / SMS delivery to a real phone requires Twilio keys. Without those keys, QueueHub stays in demo mode and does not text the customer.
 
 ## Run locally
 
@@ -25,7 +27,7 @@ dotnet run --project src\QueueHub.Web\QueueHub.Web.csproj --launch-profile http
 
 ## Notifications
 
-By default, messages go to a local outbox (`src/QueueHub.Api/App_Data/notifications`) so the flow works without a paid SMS account. Staff can review the outbox on the console.
+By default, messages go to the customer token inbox, staff outbox, and a local folder (`src/QueueHub.Api/App_Data/notifications`). That is demo mode: the queue events are wired, but a real phone will not receive WhatsApp or SMS until Twilio is configured.
 
 To send real WhatsApp / SMS, set Twilio values in `src/QueueHub.Api/appsettings.json`:
 

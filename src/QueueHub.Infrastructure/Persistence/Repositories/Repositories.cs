@@ -101,5 +101,8 @@ public sealed class NotificationLogRepository : INotificationLogRepository
         return await query.Take(take).ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<NotificationLog>> ListByTokenAsync(Guid tokenId, CancellationToken ct = default)
+        => await _db.NotificationLogs.Where(x => x.TokenId == tokenId).OrderByDescending(x => x.SentAtUtc).ToListAsync(ct);
+
     public Task SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
 }

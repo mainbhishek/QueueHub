@@ -22,6 +22,10 @@ public sealed class TokensController : ControllerBase
     public async Task<ActionResult<TokenDto>> Get(Guid id, CancellationToken ct)
         => Ok(await _queue.GetTokenAsync(id, ct));
 
+    [HttpGet("{id:guid}/notifications")]
+    public async Task<ActionResult<IReadOnlyList<NotificationLogDto>>> Notifications(Guid id, CancellationToken ct)
+        => Ok(await _queue.ListTokenNotificationsAsync(id, ct));
+
     [HttpPost("{id:guid}/cancel")]
     public async Task<ActionResult<TokenDto>> Cancel(Guid id, CancellationToken ct)
         => Ok(await _queue.CancelAsync(id, ct));

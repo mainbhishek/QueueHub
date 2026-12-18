@@ -23,7 +23,7 @@ public sealed class NotificationOptions
     public string OutboxPath { get; set; } = "App_Data/notifications";
 }
 
-public sealed class CompositeNotificationSender : INotificationSender
+public sealed class CompositeNotificationSender : INotificationSender, INotificationStatus
 {
     private readonly NotificationOptions _outbox;
     private readonly TwilioOptions _twilio;
@@ -40,6 +40,23 @@ public sealed class CompositeNotificationSender : INotificationSender
         _twilio = twilio.Value;
         _http = http;
         _logger = logger;
+    }
+
+    public NotificationStatusDto GetStatus()
+    {
+        var whatsApp = IsTwilioConfigured(NotifyChannels.WhatsApp);
+        var sms = IsTwilioConfigured(NotifyChannels.Sms);
+        var live = whatsApp || sms;
+        return new NotificationStatusDto
+        {
+            LiveDeliveryEnabled = live,
+            WhatsAppReady = whatsApp,
+            SmsReady = sms,
+            Mode = live ? "Live" : "Demo",
+            Detail = live
+                ? "Turn alerts are saved on the live token page and also sent to the customer phone on the matching WhatsApp or SMS channel."
+                : "Turn alerts are working: they are saved on the live token page and staff outbox. They are not sent to a real phone until Twilio WhatsApp / SMS keys are added."
+        };
     }
 
     public async Task<NotificationSendResult> SendAsync(string channel, string phone, string body, CancellationToken ct = default)

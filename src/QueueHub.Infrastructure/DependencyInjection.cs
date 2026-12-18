@@ -28,6 +28,7 @@ public static class DependencyInjection
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
         services.AddHttpClient("twilio");
         services.AddScoped<INotificationSender, CompositeNotificationSender>();
+        services.AddScoped<INotificationStatus>(sp => (CompositeNotificationSender)sp.GetRequiredService<INotificationSender>());
         return services;
     }
 

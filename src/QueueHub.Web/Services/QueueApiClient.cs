@@ -31,6 +31,12 @@ public sealed class QueueApiClient
     public Task<TokenDto> GetTokenAsync(Guid id) =>
         SendAsync<TokenDto>(() => _http.GetAsync($"api/tokens/{id}"));
 
+    public async Task<IReadOnlyList<NotificationLogDto>> GetTokenNotificationsAsync(Guid id) =>
+        await SendAsync<List<NotificationLogDto>>(() => _http.GetAsync($"api/tokens/{id}/notifications"));
+
+    public Task<NotificationStatusDto> GetNotificationStatusAsync() =>
+        SendAsync<NotificationStatusDto>(() => _http.GetAsync("api/notifications/status"));
+
     public Task<TokenDto> CancelTokenAsync(Guid id) =>
         SendAsync<TokenDto>(() => _http.PostAsync($"api/tokens/{id}/cancel", null));
 

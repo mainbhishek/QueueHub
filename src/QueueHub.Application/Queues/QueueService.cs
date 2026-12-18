@@ -18,6 +18,8 @@ public interface IQueueService
     Task<TokenDto> CancelAsync(Guid tokenId, CancellationToken ct = default);
     Task<IReadOnlyList<TokenDto>> ListActiveAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
     Task<IReadOnlyList<NotificationLogDto>> ListNotificationsAsync(Guid venueId, CancellationToken ct = default);
+    Task<IReadOnlyList<NotificationLogDto>> ListTokenNotificationsAsync(Guid tokenId, CancellationToken ct = default);
+    NotificationStatusDto GetNotificationStatus();
 }
 
 public sealed class QueueService : IQueueService
@@ -27,6 +29,7 @@ public sealed class QueueService : IQueueService
     private readonly ITokenRepository _tokens;
     private readonly INotificationLogRepository _logs;
     private readonly INotificationSender _sender;
+    private readonly INotificationStatus _notifyStatus;
     private readonly IQueueRealtime _realtime;
 
     public QueueService(
@@ -35,6 +38,7 @@ public sealed class QueueService : IQueueService
         ITokenRepository tokens,
         INotificationLogRepository logs,
         INotificationSender sender,
+        INotificationStatus notifyStatus,
         IQueueRealtime realtime)
     {
         _venues = venues;
@@ -42,6 +46,7 @@ public sealed class QueueService : IQueueService
         _tokens = tokens;
         _logs = logs;
         _sender = sender;
+        _notifyStatus = notifyStatus;
         _realtime = realtime;
     }
 
@@ -187,6 +192,8 @@ public sealed class QueueService : IQueueService
             throw new ConflictException("Only the serving token can be recalled.");
         var counter = await _counters.GetByIdAsync(token.CounterId, ct);
         await NotifyAsync(token, $"{token.TokenNumber}: reminder — please proceed to {counter?.Name}.", ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct), ct);
         return await MapTokenAsync(token, ct);
     }
 
@@ -224,6 +231,34 @@ public sealed class QueueService : IQueueService
             Provider = x.Provider,
             SentAtUtc = x.SentAtUtc
         }).ToList();
+
+    public async Task<IReadOnlyList<NotificationLogDto>> ListTokenNotificationsAsync(Guid tokenId, CancellationToken ct = default)
+    {
+        _ = await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
+        return (await _logs.ListByTokenAsync(tokenId, ct)).Select(x => new NotificationLogDto
+        {
+            Id = x.Id,
+            Channel = x.Channel,
+            Phone = MaskPhone(x.Phone),
+            Body = x.Body,
+            Status = x.Status,
+            Provider = x.Provider,
+            SentAtUtc = x.SentAtUtc
+        }).ToList();
+    }
+
+    public NotificationStatusDto GetNotificationStatus()
+    {
+        var status = _notifyStatus.GetStatus();
+        return new NotificationStatusDto
+        {
+            LiveDeliveryEnabled = status.LiveDeliveryEnabled,
+            WhatsAppReady = status.WhatsAppReady,
+            SmsReady = status.SmsReady,
+            Mode = status.Mode,
+            Detail = status.Detail
+        };
+    }
 
     private async Task NotifyUpcomingAsync(Guid counterId, CancellationToken ct)
     {
@@ -347,5 +382,11 @@ public sealed class QueueService : IQueueService
         var digits = new string(phone.Where(char.IsDigit).ToArray());
         if (digits.Length < 10) throw new ValidationAppException("Enter a valid mobile number.");
         return digits;
+    }
+
+    private static string MaskPhone(string phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone) || phone.Length < 4) return "****";
+        return new string('*', Math.Max(0, phone.Length - 4)) + phone[^4..];
     }
 }

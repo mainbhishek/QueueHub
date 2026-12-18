@@ -60,6 +60,15 @@ public sealed class DisplayBoardDto
     public IReadOnlyList<TokenDto> Waiting { get; set; } = Array.Empty<TokenDto>();
 }
 
+public sealed class NotificationStatusDto
+{
+    public bool LiveDeliveryEnabled { get; set; }
+    public bool WhatsAppReady { get; set; }
+    public bool SmsReady { get; set; }
+    public string Mode { get; set; } = "Demo";
+    public string Detail { get; set; } = string.Empty;
+}
+
 public sealed class NotificationLogDto
 {
     public Guid Id { get; set; }

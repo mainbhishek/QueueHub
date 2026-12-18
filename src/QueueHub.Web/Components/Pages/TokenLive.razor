@@ -1,6 +1,8 @@
 @page "/t/{Id:guid}"
 @inject QueueApiClient Api
 @inject QueueRealtimeService Live
+@inject IJSRuntime Js
+@inject NavigationManager Nav
 @implements IAsyncDisposable
 
 <PageTitle>@(_token?.TokenNumber ?? "Token") · QueueHub</PageTitle>
@@ -15,48 +17,120 @@ else if (_token is null)
 }
 else
 {
-    <section class="token-hero @StatusClass">
-        <p class="eyebrow">@_token.VenueName · @_token.CounterName</p>
-        <p class="token-label">Your token</p>
-        <h1 class="token-number">@_token.TokenNumber</h1>
-        <p class="status-pill">@_token.Status</p>
-        @if (_token.Status == "Waiting")
-        {
-            <p class="lead">@_token.PeopleAhead people ahead · now serving @(_token.NowServing ?? "—")</p>
-            <p class="muted">We’ll @_channel you when you are next and again when it is your turn.</p>
-        }
-        else if (_token.Status == "Serving")
-        {
-            <p class="lead">It’s your turn. Please proceed to @_token.CounterName.</p>
-        }
-        else
-        {
-            <p class="lead">This token is @_token.Status.ToLowerInvariant().</p>
-        }
-        <div class="actions">
-            <a class="btn btn-ghost" href="/display/@_token.CounterId">Open display board</a>
-            @if (_token.Status == "Waiting")
-            {
-                <button class="btn btn-danger" type="button" @onclick="CancelAsync" disabled="@_busy">Cancel token</button>
-            }
+    <section class="token-layout">
+        <div class="token-hero @StatusClass">
+            <div class="live-row">
+                <span class="live-dot @(_live ? "on" : "")"></span>
+                <span>@(_live ? "Live updates on" : "Refreshing every few seconds")</span>
+                <span class="muted">Updated @_updatedLabel</span>
+            </div>
+            <p class="eyebrow">@_token.VenueName · @_token.CounterName</p>
+            <p class="token-label">Hello @_token.CustomerName, your token is</p>
+            <h1 class="token-number">@_token.TokenNumber</h1>
+            <p class="status-pill @StatusClass">@StatusLabel</p>
+            <div class="token-stats">
+                <div><span>Now serving</span><strong>@(_token.NowServing ?? "—")</strong></div>
+                <div><span>People ahead</span><strong>@_token.PeopleAhead</strong></div>
+                <div><span>Est. wait</span><strong>@WaitLabel</strong></div>
+            </div>
+            <p class="lead">@StatusMessage</p>
+            <p class="hint">Keep this page open. Bookmark or copy the link if you switch apps.</p>
+            <div class="actions">
+                <button class="btn btn-primary" type="button" @onclick="EnableAlertsAsync">@(_alertsReady ? "Alerts enabled" : "Enable sound and browser alerts")</button>
+                <button class="btn btn-ghost" type="button" @onclick="CopyLinkAsync">@(_copied ? "Link copied" : "Copy token link")</button>
+                <a class="btn btn-ghost" href="/display/@_token.CounterId">Open display board</a>
+                @if (_token.Status == "Waiting")
+                {
+                    <button class="btn btn-danger" type="button" @onclick="CancelAsync" disabled="@_busy">Leave queue</button>
+                }
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
         </div>
-        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+
+        <aside class="panel inbox">
+            <p class="eyebrow">YOUR ALERTS</p>
+            <h2>What QueueHub sent you</h2>
+            @if (_status is not null)
+            {
+                <div class="notice @(_status.LiveDeliveryEnabled ? "ok" : "warn") compact">
+                    <strong>@(_status.LiveDeliveryEnabled ? "Phone delivery is on" : "Phone delivery is off")</strong>
+                    <p>@_status.Detail</p>
+                </div>
+            }
+            <p class="muted">Channel: @_token.NotifyChannel · Mobile ending @PhoneTail</p>
+            @if (_notes.Count == 0)
+            {
+                <p class="muted">No alerts yet. They appear here as soon as your token is issued.</p>
+            }
+            else
+            {
+                <ul class="inbox-list">
+                    @foreach (var n in _notes)
+                    {
+                        <li>
+                            <div class="inbox-meta">
+                                <strong>@FriendlyChannel(n)</strong>
+                                <small>@n.SentAtUtc.ToLocalTime().ToString("h:mm tt")</small>
+                            </div>
+                            <p>@n.Body</p>
+                        </li>
+                    }
+                </ul>
+            }
+        </aside>
     </section>
 }
 
 @code {
     [Parameter] public Guid Id { get; set; }
     private TokenDto? _token;
+    private NotificationStatusDto? _status;
+    private List<NotificationLogDto> _notes = new();
     private string? _error;
     private bool _busy;
-    private string _channel => _token?.NotifyChannel == "SMS" ? "text" : "WhatsApp";
-    private string StatusClass => _token?.Status.ToLowerInvariant() ?? "";
+    private bool _live;
+    private bool _alertsReady;
+    private bool _copied;
+    private bool _started;
+    private string? _lastStatus;
+    private DateTime _updatedAt = DateTime.Now;
+    private CancellationTokenSource? _poll;
     private Func<Guid, Task>? _queueHandler;
     private Func<TokenDto, Task>? _tokenHandler;
+
+    private string StatusClass => _token?.Status == "Waiting" && _token.PeopleAhead == 0
+        ? "next"
+        : (_token?.Status.ToLowerInvariant() ?? "");
+    private string StatusLabel => _token?.Status switch
+    {
+        "Waiting" when _token.PeopleAhead == 0 => "You're next",
+        "Waiting" => "Waiting",
+        "Serving" => "Your turn — go now",
+        _ => _token?.Status ?? ""
+    };
+    private string WaitLabel => _token is null || _token.Status != "Waiting"
+        ? "—"
+        : _token.PeopleAhead == 0 ? "Soon" : $"~{_token.PeopleAhead * 4} min";
+    private string StatusMessage => _token?.Status switch
+    {
+        "Waiting" when _token.PeopleAhead == 0 => $"Please stay nearby. {_token.NowServing ?? "No one"} is being served, and you will be called next.",
+        "Waiting" => $"{_token.PeopleAhead} {(_token.PeopleAhead == 1 ? "person" : "people")} ahead. Now serving {_token.NowServing ?? "—"}. You can wait outside the counter.",
+        "Serving" => $"It's your turn. Please go to {_token.CounterName} now.",
+        "Cancelled" => "You left this queue. Get a new token if you still need service.",
+        "Skipped" => "This token was skipped. Please check with staff.",
+        "Completed" => "This visit is complete. Thank you.",
+        _ => $"This token is {_token?.Status.ToLowerInvariant()}."
+    };
+    private string PhoneTail => string.IsNullOrWhiteSpace(_token?.Phone) || _token.Phone.Length < 4
+        ? "****"
+        : _token.Phone[^4..];
+    private string _updatedLabel => _updatedAt.ToString("h:mm:ss tt");
 
     protected override async Task OnParametersSetAsync()
     {
         await ReloadAsync();
+        if (_started) return;
+        _started = true;
         try
         {
             await Live.JoinTokenAsync(Id);
@@ -73,14 +147,30 @@ else
             {
                 if (dto.Id == Id)
                 {
-                    _token = dto;
+                    await ReloadAsync();
                     await InvokeAsync(StateHasChanged);
                 }
             };
             Live.QueueChanged += _queueHandler;
             Live.TokenUpdated += _tokenHandler;
+            _live = true;
         }
-        catch { }
+        catch { _live = false; }
+
+        _poll = new CancellationTokenSource();
+        _ = PollAsync(_poll.Token);
+        await MaybeAlertTurnAsync();
+    }
+
+    private async Task PollAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try { await Task.Delay(5000, ct); }
+            catch (OperationCanceledException) { break; }
+            await ReloadAsync();
+            await InvokeAsync(StateHasChanged);
+        }
     }
 
     private async Task ReloadAsync()
@@ -88,21 +178,80 @@ else
         try
         {
             _token = await Api.GetTokenAsync(Id);
+            _notes = (await Api.GetTokenNotificationsAsync(Id)).ToList();
+            _status = await Api.GetNotificationStatusAsync();
+            _updatedAt = DateTime.Now;
             _error = null;
+            await MaybeAlertTurnAsync();
         }
         catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task MaybeAlertTurnAsync()
+    {
+        if (_token is null) return;
+        var shouldAlert = (_token.Status == "Serving" && _lastStatus != "Serving")
+            || (_token.Status == "Waiting" && _token.PeopleAhead == 0 && _lastStatus != "Next");
+        if (shouldAlert && _lastStatus is not null)
+        {
+            var title = _token.Status == "Serving"
+                ? $"{_token.TokenNumber} · your turn"
+                : $"{_token.TokenNumber} · you're next";
+            var body = _token.Status == "Serving"
+                ? $"Please go to {_token.CounterName} now."
+                : "Please stay nearby. You will be called next.";
+            try
+            {
+                await Js.InvokeVoidAsync("queueHub.notify", title, body);
+                await Js.InvokeVoidAsync("queueHub.beep");
+            }
+            catch { }
+        }
+        _lastStatus = _token.Status == "Waiting" && _token.PeopleAhead == 0 ? "Next" : _token.Status;
+    }
+
+    private async Task EnableAlertsAsync()
+    {
+        try
+        {
+            var permission = await Js.InvokeAsync<string>("queueHub.requestNotify");
+            _alertsReady = permission is "granted" or "unsupported";
+            if (_alertsReady) await Js.InvokeVoidAsync("queueHub.beep");
+        }
+        catch { _alertsReady = false; }
+    }
+
+    private async Task CopyLinkAsync()
+    {
+        try
+        {
+            _copied = await Js.InvokeAsync<bool>("queueHub.copyText", Nav.Uri);
+        }
+        catch { _copied = false; }
     }
 
     private async Task CancelAsync()
     {
         _busy = true;
-        try { _token = await Api.CancelTokenAsync(Id); }
+        try
+        {
+            _token = await Api.CancelTokenAsync(Id);
+            await ReloadAsync();
+        }
         catch (Exception ex) { _error = ex.Message; }
         finally { _busy = false; }
     }
 
+    private static string FriendlyChannel(NotificationLogDto n)
+    {
+        var delivery = n.Provider == "Twilio" ? "sent to phone" : "saved on this page";
+        return $"{n.Channel} · {delivery}";
+    }
+
     public ValueTask DisposeAsync()
     {
+        _poll?.Cancel();
+        _poll?.Dispose();
         if (_queueHandler is not null) Live.QueueChanged -= _queueHandler;
         if (_tokenHandler is not null) Live.TokenUpdated -= _tokenHandler;
         return ValueTask.CompletedTask;

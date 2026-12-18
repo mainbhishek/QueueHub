@@ -6,10 +6,29 @@
 <PageTitle>QueueHub · Get a token</PageTitle>
 
 <section class="hero">
-    <p class="eyebrow">REALTIME QUEUE</p>
-    <h1>Take a token. Get a WhatsApp or SMS when it’s your turn.</h1>
-    <p class="lead">Customers join from the phone. Staff call the next number. Display boards and live token pages update instantly.</p>
+    <div>
+        <p class="eyebrow">REALTIME QUEUE</p>
+        <h1>Take a token. Watch your place. Go when you are called.</h1>
+        <p class="lead">Choose a restaurant or hospital counter, keep the live token page open, and follow the display board. Alerts are created when you join, when you are next, and when it is your turn.</p>
+        <div class="hero-actions">
+            <a class="btn btn-primary" href="#venues">Choose a venue</a>
+            <a class="btn btn-ghost" href="/staff">Staff console</a>
+        </div>
+    </div>
+    <ol class="steps">
+        <li><strong>1. Get a token</strong><span>Enter your name and mobile, then pick WhatsApp or SMS.</span></li>
+        <li><strong>2. Watch this token page</strong><span>See who is being served, how many people are ahead, and every alert in your inbox.</span></li>
+        <li><strong>3. Go when called</strong><span>The page updates live. Enable sound if you want a beep when your turn arrives.</span></li>
+    </ol>
 </section>
+
+@if (_status is not null)
+{
+    <div class="notice @(_status.LiveDeliveryEnabled ? "ok" : "warn")">
+        <strong>@(_status.LiveDeliveryEnabled ? "WhatsApp / SMS to phones is on" : "WhatsApp / SMS to phones is currently off")</strong>
+        <p>@_status.Detail</p>
+    </div>
+}
 
 @if (!string.IsNullOrWhiteSpace(_error))
 {
@@ -21,7 +40,7 @@ else if (_venues is null)
 }
 else
 {
-    <div class="venue-grid">
+    <div id="venues" class="venue-grid">
         @foreach (var venue in _venues)
         {
             <article class="venue-card @venue.Type.ToLowerInvariant()">
@@ -32,16 +51,16 @@ else
                     {
                         <li>
                             <span>@c.Name</span>
-                            <strong>@(c.NowServing ?? "—")</strong>
-                            <small>@c.WaitingCount waiting</small>
+                            <strong>@(c.NowServing ?? "Not started")</strong>
+                            <small>@(c.WaitingCount == 1 ? "1 waiting" : $"{c.WaitingCount} waiting")</small>
                         </li>
                     }
                 </ul>
                 <div class="actions">
                     <a class="btn btn-primary" href="/v/@venue.Slug">Get token</a>
-                    @if (venue.Counters.Count > 0)
+                    @foreach (var c in venue.Counters)
                     {
-                        <a class="btn btn-ghost" href="/display/@venue.Counters[0].Id">Display board</a>
+                        <a class="btn btn-ghost" href="/display/@c.Id">@c.Name board</a>
                     }
                 </div>
             </article>
@@ -51,6 +70,7 @@ else
 
 @code {
     private IReadOnlyList<VenueDto>? _venues;
+    private NotificationStatusDto? _status;
     private string? _error;
     private Func<Guid, Task>? _handler;
 
@@ -67,10 +87,7 @@ else
             };
             Live.QueueChanged += _handler;
         }
-        catch
-        {
-            // Home still works if the hub is briefly unavailable.
-        }
+        catch { }
     }
 
     private async Task ReloadAsync()
@@ -78,6 +95,7 @@ else
         try
         {
             _venues = await Api.GetVenuesAsync();
+            _status = await Api.GetNotificationStatusAsync();
             _error = null;
         }
         catch (HttpRequestException)

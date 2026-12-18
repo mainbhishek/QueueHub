@@ -14,17 +14,27 @@ else if (_venue is null)
 }
 else
 {
-    <section class="panel">
+    <section class="panel join-panel">
         <p class="eyebrow">@_venue.Type · @_venue.City</p>
         <h1>@_venue.Name</h1>
-        <p class="muted">Choose a counter, enter your mobile number, and we’ll notify you on WhatsApp or SMS.</p>
+        <p class="lead">Pick a counter, add your details, and you will get a live token page immediately.</p>
+
+        @if (_status is not null)
+        {
+            <div class="notice @(_status.LiveDeliveryEnabled ? "ok" : "warn")">
+                <strong>@(_status.LiveDeliveryEnabled ? "Phone alerts are on" : "Keep the token page open")</strong>
+                <p>@(_status.LiveDeliveryEnabled
+                    ? "We will also send WhatsApp or SMS when you are next and when it is your turn."
+                    : "Alerts will appear in the token inbox. A real phone message is not sent until WhatsApp / SMS delivery is configured.")</p>
+            </div>
+        }
 
         <div class="counter-pick">
             @foreach (var c in _venue.Counters)
             {
-                <button type="button" class="pick @( _model.CounterId == c.Id ? "active" : "" )" @onclick="() => Select(c)">
+                <button type="button" class="pick @( _model.CounterId == c.Id ? "active" : "" )" @onclick="() => Select(c)" disabled="@(!c.IsOpen)">
                     <strong>@c.Name</strong>
-                    <span>Now serving @(c.NowServing ?? "—") · @c.WaitingCount waiting</span>
+                    <span>@(c.IsOpen ? $"Now serving {c.NowServing ?? "—"} · {c.WaitingCount} waiting" : "Closed")</span>
                 </button>
             }
         </div>
@@ -32,26 +42,34 @@ else
         <EditForm Model="_model" OnValidSubmit="IssueAsync">
             <DataAnnotationsValidator />
             <div class="field">
-                <label>Your name</label>
-                <InputText class="input" @bind-Value="_model.CustomerName" />
+                <label for="name">Your name</label>
+                <InputText id="name" class="input" @bind-Value="_model.CustomerName" placeholder="e.g. Meera Joshi" />
                 <ValidationMessage For="() => _model.CustomerName" />
             </div>
             <div class="field">
-                <label>Mobile number</label>
-                <InputText class="input" @bind-Value="_model.Phone" placeholder="98XXXXXXXX" />
+                <label for="phone">Mobile number</label>
+                <InputText id="phone" class="input" @bind-Value="_model.Phone" placeholder="10-digit mobile" />
+                <small class="muted">Used only for this token's turn alerts.</small>
                 <ValidationMessage For="() => _model.Phone" />
             </div>
             <div class="field">
                 <label>Notify me on</label>
-                <InputSelect class="input" @bind-Value="_model.NotifyChannel">
-                    <option value="WhatsApp">WhatsApp</option>
-                    <option value="SMS">SMS / text</option>
-                </InputSelect>
+                <div class="channel-pick">
+                    <button type="button" class="pick @(_model.NotifyChannel == "WhatsApp" ? "active" : "")" @onclick='() => _model.NotifyChannel = "WhatsApp"'>
+                        <strong>WhatsApp</strong>
+                        <span>Preferred if you use WhatsApp every day</span>
+                    </button>
+                    <button type="button" class="pick @(_model.NotifyChannel == "SMS" ? "active" : "")" @onclick='() => _model.NotifyChannel = "SMS"'>
+                        <strong>SMS / text</strong>
+                        <span>A normal text message to your mobile</span>
+                    </button>
+                </div>
             </div>
             @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
-            <button class="btn btn-primary" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty)">
+            <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty)">
                 @(_busy ? "Issuing token…" : "Get my token")
             </button>
+            <p class="hint center">After this, stay on the token page. It is your queue ticket.</p>
         </EditForm>
     </section>
 }
@@ -59,6 +77,7 @@ else
 @code {
     [Parameter] public string Slug { get; set; } = string.Empty;
     private VenueDto? _venue;
+    private NotificationStatusDto? _status;
     private readonly JoinFormModel _model = new();
     private string? _error;
     private bool _busy;
@@ -68,14 +87,18 @@ else
         try
         {
             _venue = await Api.GetVenueAsync(Slug);
-            if (_model.CounterId == Guid.Empty && _venue.Counters.Count > 0)
-                _model.CounterId = _venue.Counters[0].Id;
+            _status = await Api.GetNotificationStatusAsync();
+            if (_model.CounterId == Guid.Empty)
+                _model.CounterId = _venue.Counters.FirstOrDefault(c => c.IsOpen)?.Id ?? Guid.Empty;
             _error = null;
         }
         catch (Exception ex) { _error = ex.Message; }
     }
 
-    private void Select(CounterDto c) => _model.CounterId = c.Id;
+    private void Select(CounterDto c)
+    {
+        if (c.IsOpen) _model.CounterId = c.Id;
+    }
 
     private async Task IssueAsync()
     {

@@ -13,7 +13,7 @@
     <div>
         <p class="eyebrow">STAFF CONSOLE</p>
         <h1>@(_profile?.VenueName ?? "Queue")</h1>
-        <p class="muted">Call next, complete, skip, or recall. Customers get WhatsApp / SMS automatically.</p>
+        <p class="muted">Call next, complete, skip, or recall. Each action updates the customer token page and writes an alert to the outbox.</p>
     </div>
     <div class="actions">
         <button class="btn btn-primary" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">Call next</button>
@@ -77,7 +77,7 @@
     </section>
     <section class="panel">
         <h2>Notification outbox</h2>
-        <p class="muted">Demo mode writes WhatsApp/SMS here. Add Twilio keys in API appsettings to send real messages.</p>
+        <p class="muted">Every issued, next, called, skipped, or recalled token creates an alert here and on the customer token page. Phone delivery starts after Twilio keys are added.</p>
         @if (_notes.Count == 0)
         {
             <p class="muted">No messages yet.</p>
@@ -88,7 +88,7 @@
                 @foreach (var n in _notes)
                 {
                     <li>
-                        <strong>@n.Channel · @n.Provider · @n.Status</strong>
+                        <strong>@n.Channel · @(n.Provider == "Twilio" ? "Sent to phone" : "Saved locally") · @n.Status</strong>
                         <span>@n.Phone</span>
                         <p>@n.Body</p>
                         <small>@n.SentAtUtc.ToLocalTime().ToString("HH:mm:ss")</small>

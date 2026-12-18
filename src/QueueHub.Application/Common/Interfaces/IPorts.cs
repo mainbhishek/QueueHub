@@ -37,6 +37,7 @@ public interface INotificationLogRepository
 {
     Task AddAsync(NotificationLog log, CancellationToken ct = default);
     Task<IReadOnlyList<NotificationLog>> ListRecentAsync(Guid venueId, int take, CancellationToken ct = default);
+    Task<IReadOnlyList<NotificationLog>> ListByTokenAsync(Guid tokenId, CancellationToken ct = default);
     Task SaveChangesAsync(CancellationToken ct = default);
 }
 
@@ -60,6 +61,20 @@ public sealed class NotificationSendResult
 public interface INotificationSender
 {
     Task<NotificationSendResult> SendAsync(string channel, string phone, string body, CancellationToken ct = default);
+}
+
+public sealed class NotificationStatusDto
+{
+    public bool LiveDeliveryEnabled { get; set; }
+    public bool WhatsAppReady { get; set; }
+    public bool SmsReady { get; set; }
+    public string Mode { get; set; } = "Demo";
+    public string Detail { get; set; } = string.Empty;
+}
+
+public interface INotificationStatus
+{
+    NotificationStatusDto GetStatus();
 }
 
 public interface IQueueRealtime
