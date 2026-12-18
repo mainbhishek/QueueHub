@@ -2,7 +2,7 @@
 
 Realtime token / queue management for **restaurants** and **hospitals**.
 
-Customers take a token, watch a live page, and get turn alerts when they are next and when it is their turn. Staff run a JWT console to call, recall, skip, and complete tokens. Public display boards update over SignalR.
+Customers scan a counter QR, take a token, watch a live page, and get turn alerts when they are next and when it is their turn. If the page is closed, they can reopen it with the token number and the full mobile number used to join. Public token and board APIs do not return full phone numbers. Staff actions require a signed JWT. Staff run a JWT console to call, recall, skip, and complete tokens. Public display boards show the now-serving number, the next tokens, and a join QR.
 
 Queue events and alerts are fully wired: issuing a token, calling next, skipping, and recalling all write to the customer inbox, staff outbox, and local notification log, and the token page updates live. WhatsApp / SMS delivery to a real phone requires Twilio keys. Without those keys, QueueHub stays in demo mode and does not text the customer.
 

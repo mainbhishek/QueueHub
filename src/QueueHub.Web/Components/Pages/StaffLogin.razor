@@ -23,7 +23,7 @@
                 <ValidationMessage For="() => _model.Password" />
             </div>
             @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
-            <button class="btn btn-primary" type="submit" disabled="@_busy">@(_busy ? "Signing in…" : "Sign in")</button>
+            <button class="btn btn-primary btn-block" type="submit" disabled="@_busy">@(_busy ? "Signing in…" : "Sign in")</button>
         </EditForm>
         <div class="demo-accounts">
             <p class="demo-title">Demo staff</p>
@@ -54,10 +54,17 @@
         if (query.TryGetValue("returnUrl", out var value))
         {
             var candidate = value.ToString();
-            if (candidate.StartsWith('/') && !candidate.StartsWith("//"))
+            if (IsLocalPath(candidate))
                 _returnUrl = candidate;
         }
     }
+
+    private static bool IsLocalPath(string candidate) =>
+        candidate.StartsWith('/')
+        && !candidate.StartsWith("//")
+        && !candidate.Contains('\\')
+        && !candidate.Contains(':')
+        && !candidate.Contains("://", StringComparison.Ordinal);
 
     private void Fill(string email, string password)
     {

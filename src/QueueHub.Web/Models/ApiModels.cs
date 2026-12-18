@@ -21,6 +21,7 @@ public sealed class CounterDto
     public bool IsOpen { get; set; }
     public int WaitingCount { get; set; }
     public string? NowServing { get; set; }
+    public int EstimatedWaitMinutes { get; set; }
 }
 
 public sealed class TokenDto
@@ -29,6 +30,7 @@ public sealed class TokenDto
     public Guid CounterId { get; set; }
     public Guid VenueId { get; set; }
     public string VenueName { get; set; } = string.Empty;
+    public string VenueSlug { get; set; } = string.Empty;
     public string CounterName { get; set; } = string.Empty;
     public string TokenNumber { get; set; } = string.Empty;
     public string CustomerName { get; set; } = string.Empty;
@@ -36,9 +38,24 @@ public sealed class TokenDto
     public string NotifyChannel { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public int PeopleAhead { get; set; }
+    public int Position { get; set; }
+    public int EstimatedWaitMinutes { get; set; }
     public string? NowServing { get; set; }
     public DateTime IssuedAtUtc { get; set; }
     public DateTime? CalledAtUtc { get; set; }
+}
+
+public sealed class TokenLookupResult
+{
+    public Guid Id { get; set; }
+    public string TokenNumber { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+}
+
+public sealed class SavedToken
+{
+    public Guid Id { get; set; }
+    public string TokenNumber { get; set; } = string.Empty;
 }
 
 public sealed class DisplayBoardDto
@@ -46,8 +63,10 @@ public sealed class DisplayBoardDto
     public Guid CounterId { get; set; }
     public Guid VenueId { get; set; }
     public string VenueName { get; set; } = string.Empty;
+    public string VenueSlug { get; set; } = string.Empty;
     public string CounterName { get; set; } = string.Empty;
     public string? NowServing { get; set; }
+    public int WaitingCount { get; set; }
     public List<string> NextTokens { get; set; } = new();
     public List<TokenDto> Waiting { get; set; } = new();
 }

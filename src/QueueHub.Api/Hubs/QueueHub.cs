@@ -1,8 +1,10 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using QueueHub.Application.Common.Interfaces;
 
 namespace QueueHub.Api.Hubs;
 
+[AllowAnonymous]
 public sealed class QueueLiveHub : Hub
 {
     public Task JoinCounter(Guid counterId)

@@ -10,6 +10,7 @@ public interface IQueueService
     Task<VenueDto> GetVenueAsync(string slug, CancellationToken ct = default);
     Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default);
     Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default);
+    Task<TokenLookupResult> LookupAsync(TokenLookupRequest request, CancellationToken ct = default);
     Task<DisplayBoardDto> GetBoardAsync(Guid counterId, CancellationToken ct = default);
     Task<TokenDto?> CallNextAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
     Task<TokenDto> CompleteAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
@@ -60,7 +61,7 @@ public sealed class QueueService : IQueueService
 
     public async Task<VenueDto> GetVenueAsync(string slug, CancellationToken ct = default)
     {
-        var venue = await _venues.GetBySlugAsync(slug, ct) ?? throw new NotFoundException("Venue not found.");
+        var venue = await _venues.GetBySlugAsync(slug.Trim(), ct) ?? throw new NotFoundException("Venue not found.");
         return await MapVenueAsync(venue, ct);
     }
 
@@ -88,7 +89,7 @@ public sealed class QueueService : IQueueService
         await _tokens.AddAsync(token, ct);
         await _counters.SaveChangesAsync(ct);
 
-        var dto = await MapTokenAsync(token, ct);
+        var dto = await MapTokenAsync(token, ct, includePrivate: false);
         await NotifyAsync(token, BuildIssuedMessage(dto), ct);
         if (dto.PeopleAhead <= 1)
             await NotifyAsync(token, $"{token.TokenNumber}: you are almost next at {dto.CounterName}. Please stay nearby.", ct);
@@ -100,7 +101,16 @@ public sealed class QueueService : IQueueService
     public async Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default)
     {
         var token = await _tokens.GetByIdAsync(id, ct) ?? throw new NotFoundException("Token not found.");
-        return await MapTokenAsync(token, ct);
+        return await MapTokenAsync(token, ct, includePrivate: false);
+    }
+
+    public async Task<TokenLookupResult> LookupAsync(TokenLookupRequest request, CancellationToken ct = default)
+    {
+        var number = request.TokenNumber.Trim().ToUpperInvariant();
+        var phone = NormalizePhone(request.Phone);
+        var token = await _tokens.FindByNumberAndPhoneAsync(number, phone, ct)
+            ?? throw new NotFoundException("No token matches that number and mobile.");
+        return new TokenLookupResult { Id = token.Id, TokenNumber = token.TokenNumber, Status = token.Status };
     }
 
     public async Task<DisplayBoardDto> GetBoardAsync(Guid counterId, CancellationToken ct = default)
@@ -110,17 +120,17 @@ public sealed class QueueService : IQueueService
         var active = await _tokens.ListActiveByCounterAsync(counterId, ct);
         var serving = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving);
         var waiting = active.Where(x => x.Status == TokenStatuses.Waiting).OrderBy(x => x.Sequence).ToList();
-        var waitingDtos = new List<TokenDto>();
-        foreach (var t in waiting) waitingDtos.Add(await MapTokenAsync(t, ct));
         return new DisplayBoardDto
         {
             CounterId = counter.Id,
             VenueId = counter.VenueId,
             VenueName = venue?.Name ?? string.Empty,
+            VenueSlug = venue?.Slug ?? string.Empty,
             CounterName = counter.Name,
             NowServing = serving?.TokenNumber,
+            WaitingCount = waiting.Count,
             NextTokens = waiting.Take(5).Select(x => x.TokenNumber).ToList(),
-            Waiting = waitingDtos
+            Waiting = Array.Empty<TokenDto>()
         };
     }
 
@@ -146,13 +156,13 @@ public sealed class QueueService : IQueueService
         next.CalledAtUtc = DateTime.UtcNow;
         await _tokens.SaveChangesAsync(ct);
 
-        var dto = await MapTokenAsync(next, ct);
+        var dto = await MapTokenAsync(next, ct, includePrivate: true);
         await NotifyAsync(next, $"{next.TokenNumber}: your turn now. Please proceed to {counter.Name}.", ct);
         await NotifyUpcomingAsync(counterId, ct);
         await _realtime.BroadcastCounterAsync(counterId, ct);
-        await _realtime.NotifyTokenAsync(next.Id, dto, ct);
+        await _realtime.NotifyTokenAsync(next.Id, await MapTokenAsync(next, ct, includePrivate: false), ct);
         if (current is not null)
-            await _realtime.NotifyTokenAsync(current.Id, await MapTokenAsync(current, ct), ct);
+            await _realtime.NotifyTokenAsync(current.Id, await MapTokenAsync(current, ct, includePrivate: false), ct);
         return dto;
     }
 
@@ -165,8 +175,8 @@ public sealed class QueueService : IQueueService
         token.CompletedAtUtc = DateTime.UtcNow;
         await _tokens.SaveChangesAsync(ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
-        var dto = await MapTokenAsync(token, ct);
-        await _realtime.NotifyTokenAsync(token.Id, dto, ct);
+        var dto = await MapTokenAsync(token, ct, includePrivate: true);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
         return dto;
     }
 
@@ -180,8 +190,8 @@ public sealed class QueueService : IQueueService
         await _tokens.SaveChangesAsync(ct);
         await NotifyAsync(token, $"{token.TokenNumber}: you were skipped. Please check with staff.", ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
-        var dto = await MapTokenAsync(token, ct);
-        await _realtime.NotifyTokenAsync(token.Id, dto, ct);
+        var dto = await MapTokenAsync(token, ct, includePrivate: true);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
         return dto;
     }
 
@@ -193,8 +203,8 @@ public sealed class QueueService : IQueueService
         var counter = await _counters.GetByIdAsync(token.CounterId, ct);
         await NotifyAsync(token, $"{token.TokenNumber}: reminder — please proceed to {counter?.Name}.", ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
-        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct), ct);
-        return await MapTokenAsync(token, ct);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
+        return await MapTokenAsync(token, ct, includePrivate: true);
     }
 
     public async Task<TokenDto> CancelAsync(Guid tokenId, CancellationToken ct = default)
@@ -206,7 +216,7 @@ public sealed class QueueService : IQueueService
         token.CompletedAtUtc = DateTime.UtcNow;
         await _tokens.SaveChangesAsync(ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
-        var dto = await MapTokenAsync(token, ct);
+        var dto = await MapTokenAsync(token, ct, includePrivate: false);
         await _realtime.NotifyTokenAsync(token.Id, dto, ct);
         return dto;
     }
@@ -216,7 +226,7 @@ public sealed class QueueService : IQueueService
         await RequireStaffCounter(counterId, staffVenueId, ct);
         var list = await _tokens.ListActiveByCounterAsync(counterId, ct);
         var mapped = new List<TokenDto>();
-        foreach (var t in list) mapped.Add(await MapTokenAsync(t, ct));
+        foreach (var t in list) mapped.Add(await MapTokenAsync(t, ct, includePrivate: true));
         return mapped;
     }
 
@@ -325,6 +335,8 @@ public sealed class QueueService : IQueueService
         foreach (var c in counters)
         {
             var active = await _tokens.ListActiveByCounterAsync(c.Id, ct);
+            var waitingCount = active.Count(x => x.Status == TokenStatuses.Waiting);
+            var servingNow = active.Any(x => x.Status == TokenStatuses.Serving);
             mapped.Add(new CounterDto
             {
                 Id = c.Id,
@@ -332,8 +344,9 @@ public sealed class QueueService : IQueueService
                 Name = c.Name,
                 Prefix = c.Prefix,
                 IsOpen = c.IsOpen,
-                WaitingCount = active.Count(x => x.Status == TokenStatuses.Waiting),
-                NowServing = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving)?.TokenNumber
+                WaitingCount = waitingCount,
+                NowServing = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving)?.TokenNumber,
+                EstimatedWaitMinutes = waitingCount == 0 && !servingNow ? 0 : Math.Max(1, waitingCount) * 4
             });
         }
         return new VenueDto
@@ -347,7 +360,7 @@ public sealed class QueueService : IQueueService
         };
     }
 
-    private async Task<TokenDto> MapTokenAsync(QueueToken t, CancellationToken ct)
+    private async Task<TokenDto> MapTokenAsync(QueueToken t, CancellationToken ct, bool includePrivate)
     {
         var counter = t.Counter ?? await _counters.GetByIdAsync(t.CounterId, ct);
         var venue = counter is null ? null : await _venues.GetByIdAsync(counter.VenueId, ct);
@@ -361,13 +374,16 @@ public sealed class QueueService : IQueueService
             CounterId = t.CounterId,
             VenueId = counter?.VenueId ?? Guid.Empty,
             VenueName = venue?.Name ?? string.Empty,
+            VenueSlug = venue?.Slug ?? string.Empty,
             CounterName = counter?.Name ?? string.Empty,
             TokenNumber = t.TokenNumber,
             CustomerName = t.CustomerName,
-            Phone = t.Phone,
+            Phone = includePrivate ? t.Phone : MaskPhone(t.Phone),
             NotifyChannel = t.NotifyChannel,
             Status = t.Status,
             PeopleAhead = ahead,
+            Position = t.Status == TokenStatuses.Waiting ? ahead + 1 : 0,
+            EstimatedWaitMinutes = t.Status != TokenStatuses.Waiting ? 0 : ahead == 0 ? 1 : ahead * 4,
             NowServing = serving?.TokenNumber,
             IssuedAtUtc = t.IssuedAtUtc,
             CalledAtUtc = t.CalledAtUtc

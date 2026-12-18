@@ -1,31 +1,44 @@
 ﻿@page "/"
 @inject QueueApiClient Api
 @inject QueueRealtimeService Live
+@inject IJSRuntime Js
 @implements IAsyncDisposable
 
 <PageTitle>QueueHub · Get a token</PageTitle>
 
 <section class="hero">
     <div>
-        <p class="eyebrow">REALTIME QUEUE</p>
-        <h1>Take a token. Watch your place. Go when you are called.</h1>
-        <p class="lead">Choose a restaurant or hospital counter, keep the live token page open, and follow the display board. Alerts are created when you join, when you are next, and when it is your turn.</p>
+        <p class="eyebrow">WALK-IN QUEUES</p>
+        <h1>Take a token. Sit down. Walk up when your number is called.</h1>
+        <p class="lead">QueueHub is the phone ticket and the waiting-room board for restaurants and hospitals. Scan, join, and follow your place without standing in line.</p>
         <div class="hero-actions">
             <a class="btn btn-primary" href="#venues">Choose a venue</a>
-            <a class="btn btn-ghost" href="/staff">Staff console</a>
+            <a class="btn btn-ghost" href="/track">Find my token</a>
         </div>
     </div>
     <ol class="steps">
-        <li><strong>1. Get a token</strong><span>Enter your name and mobile, then pick WhatsApp or SMS.</span></li>
-        <li><strong>2. Watch this token page</strong><span>See who is being served, how many people are ahead, and every alert in your inbox.</span></li>
-        <li><strong>3. Go when called</strong><span>The page updates live. Enable sound if you want a beep when your turn arrives.</span></li>
+        <li><strong>1. Scan or choose a counter</strong><span>Each desk has its own join link and QR code.</span></li>
+        <li><strong>2. Keep the token on your phone</strong><span>See people ahead, estimated wait, and every alert.</span></li>
+        <li><strong>3. Watch the board</strong><span>The TV and your phone show the same now-serving number.</span></li>
+        <li><strong>4. Go when called</strong><span>The page turns to your turn and can beep if you enable alerts.</span></li>
     </ol>
 </section>
+
+@if (_saved is not null && _savedLive is not null && _savedLive.Status is "Waiting" or "Serving")
+{
+    <a class="resume-card" href="/t/@_saved.Id">
+        <span>
+            <small>Continue your token</small>
+            <strong>@_savedLive.TokenNumber</strong>
+        </span>
+        <span>@_savedLive.CounterName · @ResumeStatus</span>
+    </a>
+}
 
 @if (_status is not null)
 {
     <div class="notice @(_status.LiveDeliveryEnabled ? "ok" : "warn")">
-        <strong>@(_status.LiveDeliveryEnabled ? "WhatsApp / SMS to phones is on" : "WhatsApp / SMS to phones is currently off")</strong>
+        <strong>@(_status.LiveDeliveryEnabled ? "WhatsApp / SMS to phones is on" : "Phone texts are off — the token page is your ticket")</strong>
         <p>@_status.Detail</p>
     </div>
 }
@@ -44,15 +57,23 @@ else
         @foreach (var venue in _venues)
         {
             <article class="venue-card @venue.Type.ToLowerInvariant()">
-                <p class="eyebrow">@venue.Type · @venue.City</p>
-                <h2>@venue.Name</h2>
+                <div class="venue-top">
+                    <div>
+                        <p class="eyebrow">@venue.Type · @venue.City</p>
+                        <h2>@venue.Name</h2>
+                    </div>
+                    <QrMark Path="@($"/v/{venue.Slug}")" Caption="Scan to join" />
+                </div>
                 <ul class="counter-list">
                     @foreach (var c in venue.Counters)
                     {
                         <li>
-                            <span>@c.Name</span>
-                            <strong>@(c.NowServing ?? "Not started")</strong>
-                            <small>@(c.WaitingCount == 1 ? "1 waiting" : $"{c.WaitingCount} waiting")</small>
+                            <span>
+                                <strong>@c.Name</strong>
+                                <small>@(c.WaitingCount == 1 ? "1 waiting" : $"{c.WaitingCount} waiting") · @(c.EstimatedWaitMinutes == 0 ? "No wait" : $"~{c.EstimatedWaitMinutes} min")</small>
+                            </span>
+                            <strong class="now-chip">@(c.NowServing ?? "Ready")</strong>
+                            <a class="btn btn-ghost btn-small" href="/v/@venue.Slug?counter=@c.Id">Join</a>
                         </li>
                     }
                 </ul>
@@ -71,8 +92,15 @@ else
 @code {
     private IReadOnlyList<VenueDto>? _venues;
     private NotificationStatusDto? _status;
+    private SavedToken? _saved;
+    private TokenDto? _savedLive;
     private string? _error;
     private Func<Guid, Task>? _handler;
+    private bool _loadedSaved;
+
+    private string ResumeStatus => _savedLive?.Status == "Serving"
+        ? "Your turn now"
+        : _savedLive?.PeopleAhead == 0 ? "You're next" : $"{_savedLive?.PeopleAhead} ahead";
 
     protected override async Task OnInitializedAsync()
     {
@@ -86,6 +114,28 @@ else
                 await InvokeAsync(StateHasChanged);
             };
             Live.QueueChanged += _handler;
+        }
+        catch { }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _loadedSaved) return;
+        _loadedSaved = true;
+        try
+        {
+            _saved = await Js.InvokeAsync<SavedToken?>("queueHub.getToken");
+            if (_saved is not null)
+            {
+                _savedLive = await Api.GetTokenAsync(_saved.Id);
+                if (_savedLive.Status is not ("Waiting" or "Serving"))
+                {
+                    await Js.InvokeVoidAsync("queueHub.clearToken");
+                    _saved = null;
+                    _savedLive = null;
+                }
+                StateHasChanged();
+            }
         }
         catch { }
     }

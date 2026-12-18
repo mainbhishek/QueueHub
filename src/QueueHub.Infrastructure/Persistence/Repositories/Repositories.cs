@@ -14,7 +14,10 @@ public sealed class VenueRepository : IVenueRepository
         => await _db.Venues.Where(x => x.IsActive).OrderBy(x => x.Type).ThenBy(x => x.Name).ToListAsync(ct);
 
     public Task<Venue?> GetBySlugAsync(string slug, CancellationToken ct = default)
-        => _db.Venues.FirstOrDefaultAsync(x => x.Slug == slug && x.IsActive, ct);
+    {
+        var normalized = slug.Trim().ToLowerInvariant();
+        return _db.Venues.FirstOrDefaultAsync(x => x.IsActive && x.Slug.ToLower() == normalized, ct);
+    }
 
     public Task<Venue?> GetByIdAsync(Guid id, CancellationToken ct = default)
         => _db.Venues.FirstOrDefaultAsync(x => x.Id == id, ct);
@@ -44,6 +47,12 @@ public sealed class TokenRepository : ITokenRepository
 
     public Task<QueueToken?> GetByIdAsync(Guid id, CancellationToken ct = default)
         => _db.Tokens.Include(x => x.Counter).FirstOrDefaultAsync(x => x.Id == id, ct);
+
+    public Task<QueueToken?> FindByNumberAndPhoneAsync(string tokenNumber, string phone, CancellationToken ct = default)
+        => _db.Tokens.Include(x => x.Counter)
+            .Where(x => x.TokenNumber == tokenNumber && x.Phone == phone)
+            .OrderByDescending(x => x.IssuedAtUtc)
+            .FirstOrDefaultAsync(ct);
 
     public async Task<IReadOnlyList<QueueToken>> ListActiveByCounterAsync(Guid counterId, CancellationToken ct = default)
         => await _db.Tokens.Include(x => x.Counter)

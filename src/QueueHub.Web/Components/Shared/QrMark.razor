@@ -1,0 +1,24 @@
+@inject NavigationManager Nav
+
+<figure class="qr-mark">
+    @if (!string.IsNullOrWhiteSpace(_svg))
+    {
+        @((MarkupString)_svg)
+    }
+    <figcaption>@Caption</figcaption>
+</figure>
+
+@code {
+    [Parameter] public string Path { get; set; } = "/";
+    [Parameter] public string Caption { get; set; } = "Scan to join";
+    private string _svg = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        var url = Nav.ToAbsoluteUri(Path).ToString();
+        using var generator = new QRCoder.QRCodeGenerator();
+        using var data = generator.CreateQrCode(url, QRCoder.QRCodeGenerator.ECCLevel.M);
+        var svg = new QRCoder.SvgQRCode(data);
+        _svg = svg.GetGraphic(4, "#1d2433", "#ffffff", drawQuietZones: true);
+    }
+}

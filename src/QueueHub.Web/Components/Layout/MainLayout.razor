@@ -5,17 +5,19 @@
 @inject AuthenticationStateProvider Auth
 
 <div class="app-shell">
+    <a class="skip-link" href="#main">Skip to content</a>
     <header class="topbar">
         <a class="brand" href="/">
             <span class="brand-mark">Q</span>
             <span>
                 <strong>QueueHub</strong>
-                <small>Take a token · track your turn · get alerted</small>
+                <small>Scan · take a token · go when called</small>
             </span>
         </a>
-        <nav class="nav">
+        <nav class="nav" aria-label="Primary">
             <a href="/">Venues</a>
-            <a href="/staff">Staff console</a>
+            <a href="/track">Find token</a>
+            <a href="/staff">Staff</a>
             @if (_signedIn)
             {
                 <button class="btn btn-ghost" type="button" @onclick="SignOutAsync">Sign out</button>
@@ -26,10 +28,10 @@
             }
         </nav>
     </header>
-    <main class="page">
+    <main id="main" class="page">
         @Body
     </main>
-    <footer class="site-footer">Keep your token page open · Display boards update live · Turn alerts appear in your inbox</footer>
+    <footer class="site-footer">Keep the token page open · The waiting-room board updates live · Alerts stay on your token</footer>
 </div>
 
 @code {

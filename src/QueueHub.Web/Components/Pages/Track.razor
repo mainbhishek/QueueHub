@@ -1,0 +1,57 @@
+@page "/track"
+@inject QueueApiClient Api
+@inject NavigationManager Nav
+
+<PageTitle>Find my token · QueueHub</PageTitle>
+
+<section class="panel join-panel">
+    <p class="eyebrow">LOST THE PAGE?</p>
+    <h1>Find my token</h1>
+    <p class="lead">Enter the token number and the full mobile number used when you joined. The last 4 digits alone are not enough.</p>
+    <EditForm Model="_model" OnValidSubmit="LookupAsync">
+        <DataAnnotationsValidator />
+        <div class="field">
+            <label for="token">Token number</label>
+            <InputText id="token" class="input" @bind-Value="_model.TokenNumber" placeholder="OPD-003" />
+        </div>
+        <div class="field">
+            <label for="phone">Mobile number</label>
+            <InputText id="phone" class="input" @bind-Value="_model.Phone" placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" />
+        </div>
+        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+        <button class="btn btn-primary btn-block" type="submit" disabled="@_busy">@(_busy ? "Looking up…" : "Open my token")</button>
+    </EditForm>
+</section>
+
+@code {
+    private readonly TrackForm _model = new();
+    private string? _error;
+    private bool _busy;
+
+    private async Task LookupAsync()
+    {
+        _busy = true;
+        _error = null;
+        var digits = new string(_model.Phone.Where(char.IsDigit).ToArray());
+        if (string.IsNullOrWhiteSpace(_model.TokenNumber) || digits.Length < 10)
+        {
+            _error = "Enter the token number and the full mobile number used to join.";
+            _busy = false;
+            return;
+        }
+        try
+        {
+            var found = await Api.LookupTokenAsync(_model.TokenNumber, _model.Phone);
+            Nav.NavigateTo($"/t/{found.Id}");
+        }
+        catch (ApiClientException ex) { _error = ex.Message; }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private sealed class TrackForm
+    {
+        public string TokenNumber { get; set; } = string.Empty;
+        public string Phone { get; set; } = string.Empty;
+    }
+}

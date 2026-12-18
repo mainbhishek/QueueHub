@@ -5,7 +5,7 @@ using QueueHub.Application.Queues;
 
 namespace QueueHub.Api.Controllers;
 
-[ApiController, Route("api/staff"), Authorize]
+[ApiController, Route("api/staff"), Authorize(Roles = "Staff")]
 public sealed class StaffQueueController : ControllerBase
 {
     private readonly IQueueService _queue;

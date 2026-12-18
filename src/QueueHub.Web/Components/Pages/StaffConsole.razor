@@ -1,8 +1,9 @@
 @page "/staff"
-@attribute [Authorize]
+@attribute [Authorize(Roles = "Staff")]
 @inject QueueApiClient Api
 @inject TokenStore Tokens
 @inject QueueRealtimeService Live
+@inject IJSRuntime Js
 @implements IAsyncDisposable
 
 <PageTitle>Staff console · QueueHub</PageTitle>
@@ -13,10 +14,10 @@
     <div>
         <p class="eyebrow">STAFF CONSOLE</p>
         <h1>@(_profile?.VenueName ?? "Queue")</h1>
-        <p class="muted">Call next, complete, skip, or recall. Each action updates the customer token page and writes an alert to the outbox.</p>
+        <p class="muted">Call the next token when the counter is free. The customer page, waiting-room board, and alert outbox update together.</p>
     </div>
     <div class="actions">
-        <button class="btn btn-primary" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">Call next</button>
+        <button class="btn btn-primary btn-call" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">Call next</button>
         @if (_serving is not null)
         {
             <button class="btn btn-ghost" type="button" @onclick="() => RecallAsync(_serving.Id)">Recall</button>
@@ -37,6 +38,12 @@
         }
     </div>
 }
+
+<div class="staff-kpis">
+    <div><span>Now serving</span><strong>@(_serving?.TokenNumber ?? "—")</strong></div>
+    <div><span>Waiting</span><strong>@_waiting.Count</strong></div>
+    <div><span>Est. clear</span><strong>@(_waiting.Count == 0 ? "Clear" : $"~{_waiting.Count * 4} min")</strong></div>
+</div>
 
 <div class="staff-grid">
     <section class="panel">
@@ -63,7 +70,7 @@
                     <li>
                         <div>
                             <strong>@t.TokenNumber</strong>
-                            <span>@t.CustomerName · @t.NotifyChannel</span>
+                            <span>@t.CustomerName · @t.NotifyChannel · waiting @Waited(t)</span>
                         </div>
                         <button class="btn btn-ghost" type="button" @onclick="() => SkipAsync(t.Id)">Skip</button>
                     </li>
@@ -72,12 +79,18 @@
         }
         @if (_counterId != Guid.Empty)
         {
-            <a class="btn btn-ghost" href="/display/@_counterId" target="_blank">Open display board</a>
+            <div class="actions">
+                <a class="btn btn-ghost" href="/display/@_counterId" target="_blank">Open display board</a>
+                @if (_venue is not null)
+                {
+                    <a class="btn btn-ghost" href="/v/@_venue.Slug?counter=@_counterId" target="_blank">Open join page</a>
+                }
+            </div>
         }
     </section>
     <section class="panel">
         <h2>Notification outbox</h2>
-        <p class="muted">Every issued, next, called, skipped, or recalled token creates an alert here and on the customer token page. Phone delivery starts after Twilio keys are added.</p>
+        <p class="muted">Issued, next, called, skipped, and recalled tokens create an alert here and on the customer token page. Phone delivery starts after Twilio keys are added.</p>
         @if (_notes.Count == 0)
         {
             <p class="muted">No messages yet.</p>
@@ -91,7 +104,7 @@
                         <strong>@n.Channel · @(n.Provider == "Twilio" ? "Sent to phone" : "Saved locally") · @n.Status</strong>
                         <span>@n.Phone</span>
                         <p>@n.Body</p>
-                        <small>@n.SentAtUtc.ToLocalTime().ToString("HH:mm:ss")</small>
+                        <small>@n.SentAtUtc.ToLocalTime().ToString("h:mm tt")</small>
                     </li>
                 }
             </ul>
@@ -136,8 +149,13 @@
         try
         {
             var venues = await Api.GetVenuesAsync();
-            _venue = venues.FirstOrDefault(v => v.Id == _profile?.VenueId) ?? venues.FirstOrDefault();
-            if (_venue?.Counters.Count > 0)
+            _venue = venues.FirstOrDefault(v => v.Id == _profile?.VenueId);
+            if (_venue is null)
+            {
+                _error = "This staff account is not linked to a venue.";
+                return;
+            }
+            if (_venue.Counters.Count > 0)
                 await SelectAsync(_venue.Counters[0].Id);
         }
         catch (Exception ex) { _error = ex.Message; }
@@ -182,7 +200,13 @@
 
     private async Task SkipAsync(Guid id)
     {
-        try { await Api.SkipAsync(id); await RefreshQueueAsync(); }
+        try
+        {
+            if (!await Js.InvokeAsync<bool>("queueHub.confirmAction", "Skip this token? The customer will be notified."))
+                return;
+            await Api.SkipAsync(id);
+            await RefreshQueueAsync();
+        }
         catch (Exception ex) { _error = ex.Message; }
     }
 
@@ -197,6 +221,12 @@
 
     private int WaitingCount(Guid counterId)
         => _counterId == counterId ? _waiting.Count : (_venue?.Counters.FirstOrDefault(c => c.Id == counterId)?.WaitingCount ?? 0);
+
+    private static string Waited(TokenDto token)
+    {
+        var minutes = Math.Max(0, (int)(DateTime.UtcNow - token.IssuedAtUtc).TotalMinutes);
+        return minutes < 1 ? "just now" : $"{minutes} min";
+    }
 
     public ValueTask DisposeAsync()
     {

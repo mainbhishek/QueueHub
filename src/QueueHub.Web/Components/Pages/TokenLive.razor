@@ -10,6 +10,7 @@
 @if (!string.IsNullOrWhiteSpace(_error) && _token is null)
 {
     <div class="alert">@_error</div>
+    <p><a class="btn btn-ghost" href="/track">Find my token</a></p>
 }
 else if (_token is null)
 {
@@ -28,17 +29,24 @@ else
             <p class="token-label">Hello @_token.CustomerName, your token is</p>
             <h1 class="token-number">@_token.TokenNumber</h1>
             <p class="status-pill @StatusClass">@StatusLabel</p>
+            @if (_token.Status == "Waiting")
+            {
+                <div class="meter" style="--progress:@ProgressWidth">
+                    <span></span>
+                </div>
+                <p class="hint">Position @_token.Position in line</p>
+            }
             <div class="token-stats">
                 <div><span>Now serving</span><strong>@(_token.NowServing ?? "—")</strong></div>
                 <div><span>People ahead</span><strong>@_token.PeopleAhead</strong></div>
                 <div><span>Est. wait</span><strong>@WaitLabel</strong></div>
             </div>
             <p class="lead">@StatusMessage</p>
-            <p class="hint">Keep this page open. Bookmark or copy the link if you switch apps.</p>
+            <p class="hint">This page is saved on this phone. You can also reopen it from Find token.</p>
             <div class="actions">
                 <button class="btn btn-primary" type="button" @onclick="EnableAlertsAsync">@(_alertsReady ? "Alerts enabled" : "Enable sound and browser alerts")</button>
                 <button class="btn btn-ghost" type="button" @onclick="CopyLinkAsync">@(_copied ? "Link copied" : "Copy token link")</button>
-                <a class="btn btn-ghost" href="/display/@_token.CounterId">Open display board</a>
+                <a class="btn btn-ghost" href="/display/@_token.CounterId">Waiting-room board</a>
                 @if (_token.Status == "Waiting")
                 {
                     <button class="btn btn-danger" type="button" @onclick="CancelAsync" disabled="@_busy">Leave queue</button>
@@ -110,11 +118,12 @@ else
     };
     private string WaitLabel => _token is null || _token.Status != "Waiting"
         ? "—"
-        : _token.PeopleAhead == 0 ? "Soon" : $"~{_token.PeopleAhead * 4} min";
+        : _token.PeopleAhead == 0 ? "Soon" : $"~{_token.EstimatedWaitMinutes} min";
+    private string ProgressWidth => _token is null || _token.Position <= 1 ? "100%" : $"{Math.Max(12, 100 - ((_token.Position - 1) * 12))}%";
     private string StatusMessage => _token?.Status switch
     {
         "Waiting" when _token.PeopleAhead == 0 => $"Please stay nearby. {_token.NowServing ?? "No one"} is being served, and you will be called next.",
-        "Waiting" => $"{_token.PeopleAhead} {(_token.PeopleAhead == 1 ? "person" : "people")} ahead. Now serving {_token.NowServing ?? "—"}. You can wait outside the counter.",
+        "Waiting" => $"{_token.PeopleAhead} {(_token.PeopleAhead == 1 ? "person" : "people")} ahead. Now serving {_token.NowServing ?? "—"}. You can wait away from the counter.",
         "Serving" => $"It's your turn. Please go to {_token.CounterName} now.",
         "Cancelled" => "You left this queue. Get a new token if you still need service.",
         "Skipped" => "This token was skipped. Please check with staff.",
@@ -129,6 +138,10 @@ else
     protected override async Task OnParametersSetAsync()
     {
         await ReloadAsync();
+        if (_token is not null)
+        {
+            try { await Js.InvokeVoidAsync("queueHub.saveToken", _token.Id, _token.TokenNumber); } catch { }
+        }
         if (_started) return;
         _started = true;
         try
@@ -223,19 +236,24 @@ else
 
     private async Task CopyLinkAsync()
     {
-        try
-        {
-            _copied = await Js.InvokeAsync<bool>("queueHub.copyText", Nav.Uri);
-        }
+        try { _copied = await Js.InvokeAsync<bool>("queueHub.copyText", Nav.Uri); }
         catch { _copied = false; }
     }
 
     private async Task CancelAsync()
     {
+        try
+        {
+            if (!await Js.InvokeAsync<bool>("queueHub.confirmAction", "Leave this queue? Your token will be cancelled."))
+                return;
+        }
+        catch { }
+
         _busy = true;
         try
         {
             _token = await Api.CancelTokenAsync(Id);
+            try { await Js.InvokeVoidAsync("queueHub.clearToken"); } catch { }
             await ReloadAsync();
         }
         catch (Exception ex) { _error = ex.Message; }

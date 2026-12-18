@@ -1,6 +1,8 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Text;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.IdentityModel.Tokens;
 using QueueHub.Web.Models;
 
 namespace QueueHub.Web.Services;
@@ -8,9 +10,27 @@ namespace QueueHub.Web.Services;
 public sealed class JwtAuthStateProvider : AuthenticationStateProvider
 {
     private readonly TokenStore _tokenStore;
+    private readonly TokenValidationParameters _validation;
     private readonly ClaimsPrincipal _anonymous = new(new ClaimsIdentity());
 
-    public JwtAuthStateProvider(TokenStore tokenStore) => _tokenStore = tokenStore;
+    public JwtAuthStateProvider(TokenStore tokenStore, IConfiguration config)
+    {
+        _tokenStore = tokenStore;
+        var key = config["Jwt:Key"] ?? string.Empty;
+        _validation = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateIssuerSigningKey = true,
+            ValidateLifetime = true,
+            ValidIssuer = config["Jwt:Issuer"],
+            ValidAudience = config["Jwt:Audience"],
+            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
+            ClockSkew = TimeSpan.FromMinutes(1),
+            RoleClaimType = "role",
+            NameClaimType = "unique_name"
+        };
+    }
 
     public override async Task<AuthenticationState> GetAuthenticationStateAsync()
     {
@@ -39,19 +59,16 @@ public sealed class JwtAuthStateProvider : AuthenticationStateProvider
         NotifyAuthenticationStateChanged(Task.FromResult(new AuthenticationState(_anonymous)));
     }
 
-    private static ClaimsPrincipal? CreatePrincipal(string token)
+    private ClaimsPrincipal? CreatePrincipal(string token)
     {
         try
         {
             var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
-            var jwt = handler.ReadJwtToken(token);
-            if (jwt.ValidTo < DateTime.UtcNow.AddMinutes(-1))
-                return null;
-
-            var claims = jwt.Claims.Select(NormalizeClaim).ToList();
+            var principal = handler.ValidateToken(token, _validation, out _);
+            var claims = principal.Claims.Select(NormalizeClaim).ToList();
             if (!claims.Any(c => c.Type == ClaimTypes.Role))
             {
-                var role = jwt.Claims.FirstOrDefault(c => c.Type is "role" or "roles")?.Value;
+                var role = principal.Claims.FirstOrDefault(c => c.Type is "role" or "roles")?.Value;
                 if (!string.IsNullOrWhiteSpace(role))
                     claims.Add(new Claim(ClaimTypes.Role, role));
             }

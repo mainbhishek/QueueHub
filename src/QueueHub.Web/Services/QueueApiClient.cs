@@ -31,6 +31,9 @@ public sealed class QueueApiClient
     public Task<TokenDto> GetTokenAsync(Guid id) =>
         SendAsync<TokenDto>(() => _http.GetAsync($"api/tokens/{id}"));
 
+    public Task<TokenLookupResult> LookupTokenAsync(string tokenNumber, string phone) =>
+        SendAsync<TokenLookupResult>(() => _http.PostAsJsonAsync("api/tokens/lookup", new { tokenNumber, phone }));
+
     public async Task<IReadOnlyList<NotificationLogDto>> GetTokenNotificationsAsync(Guid id) =>
         await SendAsync<List<NotificationLogDto>>(() => _http.GetAsync($"api/tokens/{id}/notifications"));
 
@@ -88,6 +91,16 @@ public sealed class QueueApiClient
         {
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.TryGetProperty("error", out var err)) return err.GetString() ?? fallback ?? "Request failed.";
+            if (doc.RootElement.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Object)
+            {
+                var messages = errors.EnumerateObject()
+                    .SelectMany(p => p.Value.ValueKind == JsonValueKind.Array
+                        ? p.Value.EnumerateArray().Select(v => v.GetString())
+                        : new[] { p.Value.GetString() })
+                    .Where(v => !string.IsNullOrWhiteSpace(v));
+                var joined = string.Join(" ", messages);
+                if (!string.IsNullOrWhiteSpace(joined)) return joined;
+            }
             if (doc.RootElement.TryGetProperty("title", out var title)) return title.GetString() ?? fallback ?? "Request failed.";
         }
         catch { }

@@ -32,5 +32,24 @@ window.queueHub = {
             }
         } catch { }
         return false;
+    },
+    saveToken: function (id, tokenNumber) {
+        try {
+            localStorage.setItem("queuehub.lastToken", JSON.stringify({ id: id, tokenNumber: tokenNumber }));
+        } catch { }
+    },
+    getToken: function () {
+        try {
+            const raw = localStorage.getItem("queuehub.lastToken");
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            return null;
+        }
+    },
+    clearToken: function () {
+        try { localStorage.removeItem("queuehub.lastToken"); } catch { }
+    },
+    confirmAction: function (message) {
+        return window.confirm(message);
     }
 };

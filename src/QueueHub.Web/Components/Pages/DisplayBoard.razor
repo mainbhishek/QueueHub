@@ -9,39 +9,50 @@
 @if (!string.IsNullOrWhiteSpace(_error) && _board is null)
 {
     <div class="alert">@_error</div>
+    <p><a class="board-back" href="/">Back to venues</a></p>
 }
 else if (_board is null)
 {
-    <p class="muted">Loading board…</p>
+    <p class="board-loading">Loading board…</p>
 }
 else
 {
     <section class="board">
-        <header>
-            <p class="eyebrow">@_board.VenueName</p>
-            <h1>@_board.CounterName</h1>
-        </header>
-        <div class="now">
-            <p>Now serving</p>
-            <strong>@(_board.NowServing ?? "—")</strong>
-        </div>
-        <div class="next">
-            <p>Next</p>
-            <div class="next-row">
-                @if (_board.NextTokens.Count == 0)
-                {
-                    <span class="muted">Queue is clear</span>
-                }
-                else
-                {
-                    @foreach (var n in _board.NextTokens)
-                    {
-                        <span>@n</span>
-                    }
-                }
+        <header class="board-head">
+            <div>
+                <p class="eyebrow">@_board.VenueName</p>
+                <h1>@_board.CounterName</h1>
             </div>
+            <p class="board-clock">@_clock</p>
+        </header>
+        <div class="board-main">
+            <div class="now @(_flash ? "flash" : "")">
+                <p>Now serving</p>
+                <strong>@(_board.NowServing ?? "—")</strong>
+                <small>@_board.WaitingCount waiting</small>
+            </div>
+            <aside class="board-side">
+                <p class="eyebrow">SCAN TO JOIN</p>
+                <QrMark Path="@JoinPath" Caption="Take a token on your phone" />
+                <div class="next">
+                    <p>Up next</p>
+                    <div class="next-row">
+                        @if (_board.NextTokens.Count == 0)
+                        {
+                            <span class="muted">Queue is clear</span>
+                        }
+                        else
+                        {
+                            @foreach (var n in _board.NextTokens)
+                            {
+                                <span>@n</span>
+                            }
+                        }
+                    </div>
+                </div>
+            </aside>
         </div>
-        <p class="board-foot">Please wait for your token number. Keep your live token page open — that is where turn alerts appear.</p>
+        <p class="board-foot">Please wait for your token number. Keep the live token page open — that is where turn alerts appear.</p>
         <a class="board-back" href="/">QueueHub</a>
     </section>
 }
@@ -50,7 +61,15 @@ else
     [Parameter] public Guid CounterId { get; set; }
     private DisplayBoardDto? _board;
     private string? _error;
+    private string? _lastServing;
+    private bool _flash;
+    private string _clock = DateTime.Now.ToString("h:mm tt");
     private Func<Guid, Task>? _handler;
+    private CancellationTokenSource? _clockCts;
+
+    private string JoinPath => string.IsNullOrWhiteSpace(_board?.VenueSlug)
+        ? "/"
+        : $"/v/{_board.VenueSlug}?counter={CounterId}";
 
     protected override async Task OnParametersSetAsync()
     {
@@ -69,13 +88,31 @@ else
             Live.QueueChanged += _handler;
         }
         catch { }
+
+        _clockCts?.Cancel();
+        _clockCts = new CancellationTokenSource();
+        _ = TickClockAsync(_clockCts.Token);
+    }
+
+    private async Task TickClockAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            _clock = DateTime.Now.ToString("h:mm tt");
+            await InvokeAsync(StateHasChanged);
+            try { await Task.Delay(15000, ct); }
+            catch (OperationCanceledException) { break; }
+        }
     }
 
     private async Task ReloadAsync()
     {
         try
         {
-            _board = await Api.GetBoardAsync(CounterId);
+            var board = await Api.GetBoardAsync(CounterId);
+            _flash = _lastServing is not null && board.NowServing != _lastServing;
+            _lastServing = board.NowServing;
+            _board = board;
             _error = null;
         }
         catch (Exception ex) { _error = ex.Message; }
@@ -83,6 +120,8 @@ else
 
     public ValueTask DisposeAsync()
     {
+        _clockCts?.Cancel();
+        _clockCts?.Dispose();
         if (_handler is not null) Live.QueueChanged -= _handler;
         return ValueTask.CompletedTask;
     }

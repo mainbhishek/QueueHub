@@ -1,12 +1,18 @@
 @page "/v/{Slug}"
 @inject QueueApiClient Api
 @inject NavigationManager Nav
+@inject IJSRuntime Js
 
 <PageTitle>Get a token · QueueHub</PageTitle>
 
 @if (!string.IsNullOrWhiteSpace(_error) && _venue is null)
 {
-    <div class="alert">@_error</div>
+    <section class="panel join-panel">
+        <p class="eyebrow">VENUE</p>
+        <h1>This venue page is not available</h1>
+        <div class="alert">@_error</div>
+        <a class="btn btn-primary" href="/">Back to venues</a>
+    </section>
 }
 else if (_venue is null)
 {
@@ -14,73 +20,85 @@ else if (_venue is null)
 }
 else
 {
-    <section class="panel join-panel">
-        <p class="eyebrow">@_venue.Type · @_venue.City</p>
-        <h1>@_venue.Name</h1>
-        <p class="lead">Pick a counter, add your details, and you will get a live token page immediately.</p>
+    <section class="join-layout">
+        <div class="panel join-panel">
+            <p class="eyebrow">@_venue.Type · @_venue.City</p>
+            <h1>@_venue.Name</h1>
+            <p class="lead">Choose the counter you are visiting. Your phone becomes the token.</p>
 
-        @if (_status is not null)
-        {
-            <div class="notice @(_status.LiveDeliveryEnabled ? "ok" : "warn")">
-                <strong>@(_status.LiveDeliveryEnabled ? "Phone alerts are on" : "Keep the token page open")</strong>
-                <p>@(_status.LiveDeliveryEnabled
-                    ? "We will also send WhatsApp or SMS when you are next and when it is your turn."
-                    : "Alerts will appear in the token inbox. A real phone message is not sent until WhatsApp / SMS delivery is configured.")</p>
-            </div>
-        }
-
-        <div class="counter-pick">
-            @foreach (var c in _venue.Counters)
+            @if (_status is not null)
             {
-                <button type="button" class="pick @( _model.CounterId == c.Id ? "active" : "" )" @onclick="() => Select(c)" disabled="@(!c.IsOpen)">
-                    <strong>@c.Name</strong>
-                    <span>@(c.IsOpen ? $"Now serving {c.NowServing ?? "—"} · {c.WaitingCount} waiting" : "Closed")</span>
-                </button>
-            }
-        </div>
-
-        <EditForm Model="_model" OnValidSubmit="IssueAsync">
-            <DataAnnotationsValidator />
-            <div class="field">
-                <label for="name">Your name</label>
-                <InputText id="name" class="input" @bind-Value="_model.CustomerName" placeholder="e.g. Meera Joshi" />
-                <ValidationMessage For="() => _model.CustomerName" />
-            </div>
-            <div class="field">
-                <label for="phone">Mobile number</label>
-                <InputText id="phone" class="input" @bind-Value="_model.Phone" placeholder="10-digit mobile" />
-                <small class="muted">Used only for this token's turn alerts.</small>
-                <ValidationMessage For="() => _model.Phone" />
-            </div>
-            <div class="field">
-                <label>Notify me on</label>
-                <div class="channel-pick">
-                    <button type="button" class="pick @(_model.NotifyChannel == "WhatsApp" ? "active" : "")" @onclick='() => _model.NotifyChannel = "WhatsApp"'>
-                        <strong>WhatsApp</strong>
-                        <span>Preferred if you use WhatsApp every day</span>
-                    </button>
-                    <button type="button" class="pick @(_model.NotifyChannel == "SMS" ? "active" : "")" @onclick='() => _model.NotifyChannel = "SMS"'>
-                        <strong>SMS / text</strong>
-                        <span>A normal text message to your mobile</span>
-                    </button>
+                <div class="notice @(_status.LiveDeliveryEnabled ? "ok" : "warn")">
+                    <strong>@(_status.LiveDeliveryEnabled ? "Phone alerts are on" : "Keep this token page open")</strong>
+                    <p>@(_status.LiveDeliveryEnabled
+                        ? "WhatsApp or SMS is also sent when you are next and when it is your turn."
+                        : "Alerts appear on the live token page. A real phone message starts after WhatsApp / SMS delivery is configured.")</p>
                 </div>
+            }
+
+            <div class="counter-pick">
+                @foreach (var c in _venue.Counters)
+                {
+                    <button type="button" class="pick @( _model.CounterId == c.Id ? "active" : "" )" @onclick="() => Select(c)" disabled="@(!c.IsOpen)">
+                        <strong>@c.Name</strong>
+                        <span>@(c.IsOpen ? $"Now serving {c.NowServing ?? "—"} · {c.WaitingCount} waiting · {(c.EstimatedWaitMinutes == 0 ? "no wait" : $"~{c.EstimatedWaitMinutes} min")}" : "Closed")</span>
+                    </button>
+                }
             </div>
-            @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
-            <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty)">
-                @(_busy ? "Issuing token…" : "Get my token")
-            </button>
-            <p class="hint center">After this, stay on the token page. It is your queue ticket.</p>
-        </EditForm>
+
+            <EditForm Model="_model" OnValidSubmit="IssueAsync">
+                <DataAnnotationsValidator />
+                <div class="field">
+                    <label for="name">Your name</label>
+                    <InputText id="name" class="input" @bind-Value="_model.CustomerName" placeholder="e.g. Meera Joshi" autocomplete="name" />
+                    <ValidationMessage For="() => _model.CustomerName" />
+                </div>
+                <div class="field">
+                    <label for="phone">Mobile number</label>
+                    <InputText id="phone" class="input" @bind-Value="_model.Phone" placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" />
+                    <small class="muted">Used for turn alerts and to find this token later.</small>
+                    <ValidationMessage For="() => _model.Phone" />
+                </div>
+                <div class="field">
+                    <label>Notify me on</label>
+                    <div class="channel-pick">
+                        <button type="button" class="pick @(_model.NotifyChannel == "WhatsApp" ? "active" : "")" @onclick='() => _model.NotifyChannel = "WhatsApp"'>
+                            <strong>WhatsApp</strong>
+                            <span>Best if WhatsApp is already on this phone</span>
+                        </button>
+                        <button type="button" class="pick @(_model.NotifyChannel == "SMS" ? "active" : "")" @onclick='() => _model.NotifyChannel = "SMS"'>
+                            <strong>SMS / text</strong>
+                            <span>A normal text to your mobile</span>
+                        </button>
+                    </div>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+                <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty)">
+                    @(_busy ? "Issuing token…" : "Get my token")
+                </button>
+            </EditForm>
+        </div>
+        <aside class="panel join-aside">
+            <p class="eyebrow">AT THE DESK</p>
+            <h2>Scan this code</h2>
+            <QrMark Path="@JoinPath" Caption="Opens this join page on a phone" />
+            <p class="muted">Guests can scan from the counter or the waiting-room board. After the token is issued, the phone keeps the place in line.</p>
+            <a class="btn btn-ghost" href="/track">Already have a token?</a>
+        </aside>
     </section>
 }
 
 @code {
     [Parameter] public string Slug { get; set; } = string.Empty;
+    [SupplyParameterFromQuery(Name = "counter")] public string? Counter { get; set; }
     private VenueDto? _venue;
     private NotificationStatusDto? _status;
     private readonly JoinFormModel _model = new();
     private string? _error;
     private bool _busy;
+    private string JoinPath => _model.CounterId == Guid.Empty
+        ? $"/v/{_venue?.Slug ?? Slug}"
+        : $"/v/{_venue?.Slug ?? Slug}?counter={_model.CounterId}";
 
     protected override async Task OnParametersSetAsync()
     {
@@ -88,16 +106,51 @@ else
         {
             _venue = await Api.GetVenueAsync(Slug);
             _status = await Api.GetNotificationStatusAsync();
-            if (_model.CounterId == Guid.Empty)
-                _model.CounterId = _venue.Counters.FirstOrDefault(c => c.IsOpen)?.Id ?? Guid.Empty;
             _error = null;
+            if (!string.IsNullOrWhiteSpace(Counter))
+            {
+                if (!Guid.TryParse(Counter, out var counterId))
+                {
+                    _error = "That counter link is not valid.";
+                    _model.CounterId = Guid.Empty;
+                }
+                else
+                {
+                    var requested = _venue.Counters.FirstOrDefault(c => c.Id == counterId);
+                    if (requested is null)
+                    {
+                        _error = "That counter does not belong to this venue.";
+                        _model.CounterId = Guid.Empty;
+                    }
+                    else if (!requested.IsOpen)
+                    {
+                        _error = "That counter is closed.";
+                        _model.CounterId = Guid.Empty;
+                    }
+                    else
+                    {
+                        _model.CounterId = requested.Id;
+                    }
+                }
+            }
+            else if (_model.CounterId == Guid.Empty || _venue.Counters.All(c => c.Id != _model.CounterId))
+            {
+                _model.CounterId = _venue.Counters.FirstOrDefault(c => c.IsOpen)?.Id ?? Guid.Empty;
+            }
+        }
+        catch (ApiClientException ex) when (ex.StatusCode == 404)
+        {
+            _venue = null;
+            _error = "No venue matches this link.";
         }
         catch (Exception ex) { _error = ex.Message; }
     }
 
     private void Select(CounterDto c)
     {
-        if (c.IsOpen) _model.CounterId = c.Id;
+        if (!c.IsOpen) return;
+        _model.CounterId = c.Id;
+        _error = null;
     }
 
     private async Task IssueAsync()
@@ -107,6 +160,7 @@ else
         try
         {
             var token = await Api.IssueTokenAsync(_model);
+            try { await Js.InvokeVoidAsync("queueHub.saveToken", token.Id, token.TokenNumber); } catch { }
             Nav.NavigateTo($"/t/{token.Id}");
         }
         catch (ApiClientException ex) { _error = ex.Message; }

@@ -19,6 +19,7 @@ public interface ICounterRepository
 public interface ITokenRepository
 {
     Task<QueueToken?> GetByIdAsync(Guid id, CancellationToken ct = default);
+    Task<QueueToken?> FindByNumberAndPhoneAsync(string tokenNumber, string phone, CancellationToken ct = default);
     Task<IReadOnlyList<QueueToken>> ListActiveByCounterAsync(Guid counterId, CancellationToken ct = default);
     Task<QueueToken?> GetServingAsync(Guid counterId, CancellationToken ct = default);
     Task<QueueToken?> GetNextWaitingAsync(Guid counterId, CancellationToken ct = default);
