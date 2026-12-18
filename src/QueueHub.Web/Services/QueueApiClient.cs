@@ -25,7 +25,8 @@ public sealed class QueueApiClient
             m.CounterId,
             m.CustomerName,
             m.Phone,
-            m.NotifyChannel
+            m.NotifyChannel,
+            m.PartySize
         }));
 
     public Task<TokenDto> GetTokenAsync(Guid id) =>
@@ -46,11 +47,44 @@ public sealed class QueueApiClient
     public Task<DisplayBoardDto> GetBoardAsync(Guid counterId) =>
         SendAsync<DisplayBoardDto>(() => _http.GetAsync($"api/boards/{counterId}"));
 
+    public Task<WaitQuoteDto> GetQuoteAsync(Guid counterId, int partySize) =>
+        SendAsync<WaitQuoteDto>(() => _http.GetAsync($"api/boards/{counterId}/quote?partySize={partySize}"));
+
     public async Task<IReadOnlyList<TokenDto>> GetActiveAsync(Guid counterId) =>
         await SendAsync<List<TokenDto>>(() => _http.GetAsync($"api/staff/counters/{counterId}"));
 
     public Task<TokenDto?> CallNextAsync(Guid counterId) =>
         SendNullableAsync<TokenDto>(() => _http.PostAsync($"api/staff/counters/{counterId}/call-next", null));
+
+    public async Task<IReadOnlyList<DiningTableDto>> GetTablesAsync(Guid counterId) =>
+        await SendAsync<List<DiningTableDto>>(() => _http.GetAsync($"api/staff/counters/{counterId}/tables"));
+
+    public Task<TokenDto> WalkInAsync(Guid counterId, WalkInFormModel form) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync($"api/staff/counters/{counterId}/walk-in", new
+        {
+            form.CustomerName,
+            form.Phone,
+            form.NotifyChannel,
+            form.PartySize
+        }));
+
+    public Task<CounterDto> SetOnlineJoinAsync(Guid counterId, bool open) =>
+        SendAsync<CounterDto>(() => _http.PostAsJsonAsync($"api/staff/counters/{counterId}/online-join", new { open }));
+
+    public Task<DiningTableDto> AddTableAsync(Guid counterId, string name, int capacity) =>
+        SendAsync<DiningTableDto>(() => _http.PostAsJsonAsync($"api/staff/counters/{counterId}/tables", new { name, capacity, isOpen = true }));
+
+    public Task<DiningTableDto> UpdateTableAsync(Guid tableId, string name, int capacity, bool isOpen) =>
+        SendAsync<DiningTableDto>(() => _http.PutAsJsonAsync($"api/staff/tables/{tableId}", new { name, capacity, isOpen }));
+
+    public Task<DiningTableDto> SetTableCleaningAsync(Guid tableId, bool cleaning) =>
+        SendAsync<DiningTableDto>(() => _http.PostAsJsonAsync($"api/staff/tables/{tableId}/cleaning", new { open = cleaning }));
+
+    public Task<TokenDto> UpdatePartySizeAsync(Guid tokenId, int partySize) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync($"api/staff/tokens/{tokenId}/party-size", new { partySize }));
+
+    public Task<TokenDto> SeatAsync(Guid tokenId, Guid? tableId = null) =>
+        SendAsync<TokenDto>(() => _http.PostAsJsonAsync($"api/staff/tokens/{tokenId}/seat", new { tableId }));
 
     public Task<TokenDto> CompleteAsync(Guid tokenId) =>
         SendAsync<TokenDto>(() => _http.PostAsync($"api/staff/tokens/{tokenId}/complete", null));

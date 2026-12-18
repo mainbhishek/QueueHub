@@ -8,11 +8,20 @@ public interface IQueueService
 {
     Task<IReadOnlyList<VenueDto>> ListVenuesAsync(CancellationToken ct = default);
     Task<VenueDto> GetVenueAsync(string slug, CancellationToken ct = default);
-    Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default);
+    Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default, bool staffWalkIn = false, bool autoSeat = true);
+    Task<TokenDto> WalkInAsync(Guid counterId, WalkInRequest request, Guid staffVenueId, CancellationToken ct = default);
+    Task<WaitQuoteDto> QuoteWaitAsync(Guid counterId, int partySize, CancellationToken ct = default);
     Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default);
     Task<TokenLookupResult> LookupAsync(TokenLookupRequest request, CancellationToken ct = default);
     Task<DisplayBoardDto> GetBoardAsync(Guid counterId, CancellationToken ct = default);
     Task<TokenDto?> CallNextAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
+    Task<IReadOnlyList<DiningTableDto>> ListTablesAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> SeatAsync(Guid tokenId, Guid? tableId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> UpdatePartySizeAsync(Guid tokenId, int partySize, Guid staffVenueId, CancellationToken ct = default);
+    Task<CounterDto> SetOnlineJoinAsync(Guid counterId, bool open, Guid staffVenueId, CancellationToken ct = default);
+    Task<DiningTableDto> AddTableAsync(Guid counterId, SaveTableRequest request, Guid staffVenueId, CancellationToken ct = default);
+    Task<DiningTableDto> UpdateTableAsync(Guid tableId, SaveTableRequest request, Guid staffVenueId, CancellationToken ct = default);
+    Task<DiningTableDto> SetTableCleaningAsync(Guid tableId, bool cleaning, Guid staffVenueId, CancellationToken ct = default);
     Task<TokenDto> CompleteAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
     Task<TokenDto> SkipAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
     Task<TokenDto> RecallAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
@@ -27,28 +36,34 @@ public sealed class QueueService : IQueueService
 {
     private readonly IVenueRepository _venues;
     private readonly ICounterRepository _counters;
+    private readonly ITableRepository _tables;
     private readonly ITokenRepository _tokens;
     private readonly INotificationLogRepository _logs;
     private readonly INotificationSender _sender;
     private readonly INotificationStatus _notifyStatus;
     private readonly IQueueRealtime _realtime;
+    private readonly IPublicSiteLinks _links;
 
     public QueueService(
         IVenueRepository venues,
         ICounterRepository counters,
+        ITableRepository tables,
         ITokenRepository tokens,
         INotificationLogRepository logs,
         INotificationSender sender,
         INotificationStatus notifyStatus,
-        IQueueRealtime realtime)
+        IQueueRealtime realtime,
+        IPublicSiteLinks links)
     {
         _venues = venues;
         _counters = counters;
+        _tables = tables;
         _tokens = tokens;
         _logs = logs;
         _sender = sender;
         _notifyStatus = notifyStatus;
         _realtime = realtime;
+        _links = links;
     }
 
     public async Task<IReadOnlyList<VenueDto>> ListVenuesAsync(CancellationToken ct = default)
@@ -65,13 +80,28 @@ public sealed class QueueService : IQueueService
         return await MapVenueAsync(venue, ct);
     }
 
-    public async Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default)
+    public async Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default, bool staffWalkIn = false, bool autoSeat = true)
     {
         var counter = await _counters.GetByIdAsync(request.CounterId, ct)
             ?? throw new NotFoundException("Counter not found.");
         if (!counter.IsOpen) throw new ValidationAppException("This counter is closed.");
+        if (!staffWalkIn && !counter.OnlineJoinOpen)
+            throw new ValidationAppException("Online joining is paused. Please see the host.");
         if (request.NotifyChannel is not (NotifyChannels.WhatsApp or NotifyChannels.Sms))
             throw new ValidationAppException("Notify channel must be WhatsApp or SMS.");
+
+        var partySize = counter.UsesTables ? request.PartySize : 1;
+        if (counter.UsesTables)
+        {
+            if (partySize is < 1 or > 12)
+                throw new ValidationAppException("Enter how many people are in the party.");
+            var tables = await _tables.ListByCounterAsync(counter.Id, ct);
+            var largest = tables.Where(x => x.IsOpen).Select(x => x.Capacity).DefaultIfEmpty(0).Max();
+            if (largest == 0)
+                throw new ValidationAppException("No tables are open at this counter.");
+            if (partySize > largest)
+                throw new ValidationAppException($"The largest table seats {largest}. Please ask the host for help.");
+        }
 
         var seq = counter.NextNumber++;
         var token = new QueueToken
@@ -84,6 +114,7 @@ public sealed class QueueService : IQueueService
             Phone = NormalizePhone(request.Phone),
             NotifyChannel = request.NotifyChannel,
             Status = TokenStatuses.Waiting,
+            PartySize = partySize,
             IssuedAtUtc = DateTime.UtcNow
         };
         await _tokens.AddAsync(token, ct);
@@ -91,11 +122,52 @@ public sealed class QueueService : IQueueService
 
         var dto = await MapTokenAsync(token, ct, includePrivate: false);
         await NotifyAsync(token, BuildIssuedMessage(dto), ct);
+        if (counter.UsesTables)
+        {
+            if (autoSeat)
+                await SeatOpenTablesAsync(counter, ct);
+            var latest = await MapTokenAsync(token, ct, includePrivate: staffWalkIn);
+            if (latest.Status == TokenStatuses.Waiting)
+            {
+                if (latest.PeopleAhead <= 1)
+                    await NotifyAsync(token, $"{token.TokenNumber}: you are almost next at {dto.CounterName}. Please stay nearby.", ct);
+                await _realtime.BroadcastCounterAsync(counter.Id, ct);
+                await _realtime.NotifyTokenAsync(token.Id, latest, ct);
+            }
+            return staffWalkIn ? await MapTokenAsync(token, ct, includePrivate: true) : latest;
+        }
         if (dto.PeopleAhead <= 1)
             await NotifyAsync(token, $"{token.TokenNumber}: you are almost next at {dto.CounterName}. Please stay nearby.", ct);
         await _realtime.BroadcastCounterAsync(counter.Id, ct);
         await _realtime.NotifyTokenAsync(token.Id, dto, ct);
-        return dto;
+        return staffWalkIn ? await MapTokenAsync(token, ct, includePrivate: true) : dto;
+    }
+
+    public async Task<TokenDto> WalkInAsync(Guid counterId, WalkInRequest request, Guid staffVenueId, CancellationToken ct = default)
+    {
+        await RequireStaffCounter(counterId, staffVenueId, ct);
+        return await IssueAsync(new IssueTokenRequest
+        {
+            CounterId = counterId,
+            CustomerName = request.CustomerName,
+            Phone = request.Phone,
+            NotifyChannel = request.NotifyChannel,
+            PartySize = request.PartySize
+        }, ct, staffWalkIn: true, autoSeat: false);
+    }
+
+    public async Task<WaitQuoteDto> QuoteWaitAsync(Guid counterId, int partySize, CancellationToken ct = default)
+    {
+        var counter = await _counters.GetByIdAsync(counterId, ct) ?? throw new NotFoundException("Counter not found.");
+        var size = counter.UsesTables ? Math.Clamp(partySize, 1, 12) : 1;
+        var tables = counter.UsesTables ? await _tables.ListByCounterAsync(counter.Id, ct) : Array.Empty<DiningTable>();
+        return new WaitQuoteDto
+        {
+            CounterId = counter.Id,
+            PartySize = size,
+            EstimatedWaitMinutes = await QuoteMinutesAsync(counter, size, null, ct),
+            FreeTables = tables.Count(CanSeat)
+        };
     }
 
     public async Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default)
@@ -118,8 +190,15 @@ public sealed class QueueService : IQueueService
         var counter = await _counters.GetByIdAsync(counterId, ct) ?? throw new NotFoundException("Counter not found.");
         var venue = await _venues.GetByIdAsync(counter.VenueId, ct);
         var active = await _tokens.ListActiveByCounterAsync(counterId, ct);
-        var serving = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving);
+        var serving = active.Where(x => x.Status == TokenStatuses.Serving).OrderByDescending(x => x.CalledAtUtc).ToList();
         var waiting = active.Where(x => x.Status == TokenStatuses.Waiting).OrderBy(x => x.Sequence).ToList();
+        var tables = counter.UsesTables ? await _tables.ListByCounterAsync(counterId, ct) : Array.Empty<DiningTable>();
+        var seated = new List<string>();
+        foreach (var table in tables.Where(x => x.CurrentTokenId is not null).OrderBy(x => x.Name))
+        {
+            var token = serving.FirstOrDefault(x => x.Id == table.CurrentTokenId);
+            if (token is not null) seated.Add($"{table.Name} · {token.TokenNumber} · party {token.PartySize} · seats {table.Capacity}");
+        }
         return new DisplayBoardDto
         {
             CounterId = counter.Id,
@@ -127,9 +206,16 @@ public sealed class QueueService : IQueueService
             VenueName = venue?.Name ?? string.Empty,
             VenueSlug = venue?.Slug ?? string.Empty,
             CounterName = counter.Name,
-            NowServing = serving?.TokenNumber,
+            NowServing = counter.UsesTables
+                ? (seated.Count == 0 ? null : string.Join(", ", seated.Take(2)))
+                : serving.FirstOrDefault()?.TokenNumber,
             WaitingCount = waiting.Count,
-            NextTokens = waiting.Take(5).Select(x => x.TokenNumber).ToList(),
+            UsesTables = counter.UsesTables,
+            FreeTables = tables.Count(CanSeat),
+            EstimatedWaitMinutes = await QuoteMinutesAsync(counter, counter.UsesTables ? 2 : 1, null, ct),
+            OnlineJoinOpen = counter.OnlineJoinOpen,
+            SeatedTables = seated,
+            NextTokens = waiting.Take(5).Select(x => counter.UsesTables ? $"{x.TokenNumber} · {x.PartySize}" : x.TokenNumber).ToList(),
             Waiting = Array.Empty<TokenDto>()
         };
     }
@@ -137,6 +223,9 @@ public sealed class QueueService : IQueueService
     public async Task<TokenDto?> CallNextAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default)
     {
         var counter = await RequireStaffCounter(counterId, staffVenueId, ct);
+        if (counter.UsesTables)
+            return await SeatNextFittingPartyAsync(counter, ct);
+
         var current = await _tokens.GetServingAsync(counterId, ct);
         if (current is not null)
         {
@@ -166,6 +255,171 @@ public sealed class QueueService : IQueueService
         return dto;
     }
 
+    public async Task<IReadOnlyList<DiningTableDto>> ListTablesAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        await RequireStaffCounter(counterId, staffVenueId, ct);
+        var tables = await _tables.ListByCounterAsync(counterId, ct);
+        var active = await _tokens.ListActiveByCounterAsync(counterId, ct);
+        return tables.Select(table =>
+        {
+            var token = table.CurrentTokenId is Guid tokenId ? active.FirstOrDefault(x => x.Id == tokenId) : null;
+            return new DiningTableDto
+            {
+                Id = table.Id,
+                CounterId = table.CounterId,
+                Name = table.Name,
+                Capacity = table.Capacity,
+                IsOpen = table.IsOpen,
+                IsCleaning = table.IsCleaning,
+                CurrentTokenId = table.CurrentTokenId,
+                TokenNumber = token?.TokenNumber,
+                CustomerName = token?.CustomerName,
+                PartySize = token?.PartySize ?? 0,
+                Status = TableStatus(table)
+            };
+        }).ToList();
+    }
+
+    public async Task<TokenDto> SeatAsync(Guid tokenId, Guid? tableId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        if (token.Status != TokenStatuses.Waiting)
+            throw new ConflictException("Only a waiting party can be seated.");
+        var counter = token.Counter ?? await _counters.GetByIdAsync(token.CounterId, ct)
+            ?? throw new NotFoundException("Counter not found.");
+        if (!counter.UsesTables)
+            throw new ConflictException("This counter does not use tables.");
+
+        var table = tableId is Guid id
+            ? await RequireFreeTableAsync(id, counter.Id, token.PartySize, ct)
+            : await FindBestTableAsync(counter.Id, token.PartySize, ct)
+                ?? throw new ConflictException($"No free table seats a party of {token.PartySize}.");
+
+        await SeatPartyAsync(counter, token, table, ct);
+        return await MapTokenAsync(token, ct, includePrivate: true);
+    }
+
+    public async Task<TokenDto> UpdatePartySizeAsync(Guid tokenId, int partySize, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        var counter = token.Counter ?? await RequireCounterAsync(token.CounterId, ct);
+        if (!counter.UsesTables)
+            throw new ConflictException("Party size applies to dining tables.");
+        if (token.Status is not (TokenStatuses.Waiting or TokenStatuses.Serving))
+            throw new ConflictException("Only a waiting or seated party can change size.");
+        if (partySize is < 1 or > 12)
+            throw new ValidationAppException("Enter how many people are in the party.");
+
+        var tables = await _tables.ListByCounterAsync(counter.Id, ct);
+        var largest = tables.Where(x => x.IsOpen).Select(x => x.Capacity).DefaultIfEmpty(0).Max();
+        if (partySize > largest)
+            throw new ValidationAppException($"The largest table seats {largest}.");
+
+        if (token.Status == TokenStatuses.Serving && token.TableId is Guid tableId)
+        {
+            var current = await _tables.GetByIdAsync(tableId, ct);
+            if (current is not null && current.Capacity < partySize)
+                throw new ConflictException($"Table {current.Name} seats {current.Capacity}. Move the party before increasing the size.");
+        }
+
+        token.PartySize = partySize;
+        await _tokens.SaveChangesAsync(ct);
+        if (token.Status == TokenStatuses.Waiting)
+            await SeatOpenTablesAsync(counter, ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        var dto = await MapTokenAsync(token, ct, includePrivate: true);
+        await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
+        return dto;
+    }
+
+    public async Task<CounterDto> SetOnlineJoinAsync(Guid counterId, bool open, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var counter = await RequireStaffCounter(counterId, staffVenueId, ct);
+        counter.OnlineJoinOpen = open;
+        await _counters.SaveChangesAsync(ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        var venue = await _venues.GetByIdAsync(counter.VenueId, ct) ?? throw new NotFoundException("Venue not found.");
+        var mapped = await MapVenueAsync(venue, ct);
+        return mapped.Counters.First(x => x.Id == counter.Id);
+    }
+
+    public async Task<DiningTableDto> AddTableAsync(Guid counterId, SaveTableRequest request, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var counter = await RequireStaffCounter(counterId, staffVenueId, ct);
+        if (!counter.UsesTables)
+            throw new ConflictException("This counter does not use tables.");
+        var name = request.Name.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(name))
+            throw new ValidationAppException("Enter a table name.");
+        if (request.Capacity is < 1 or > 20)
+            throw new ValidationAppException("Table seats must be between 1 and 20.");
+        var existing = await _tables.ListByCounterAsync(counter.Id, ct);
+        if (existing.Any(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            throw new ConflictException($"Table {name} already exists.");
+
+        var table = new DiningTable
+        {
+            Id = Guid.NewGuid(),
+            VenueId = counter.VenueId,
+            CounterId = counter.Id,
+            Name = name,
+            Capacity = request.Capacity,
+            IsOpen = request.IsOpen
+        };
+        await _tables.AddAsync(table, ct);
+        await _tables.SaveChangesAsync(ct);
+        if (table.IsOpen)
+            await SeatOpenTablesAsync(counter, ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        return MapTable(table, null);
+    }
+
+    public async Task<DiningTableDto> UpdateTableAsync(Guid tableId, SaveTableRequest request, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var table = await RequireStaffTable(tableId, staffVenueId, ct);
+        if (request.Capacity is < 1 or > 20)
+            throw new ValidationAppException("Table seats must be between 1 and 20.");
+        if (table.CurrentTokenId is Guid tokenId)
+        {
+            var seated = await _tokens.GetByIdAsync(tokenId, ct);
+            if (seated is not null && request.Capacity < seated.PartySize)
+                throw new ConflictException($"This table is seating a party of {seated.PartySize}.");
+            if (!request.IsOpen)
+                throw new ConflictException("Free the table before closing it.");
+        }
+
+        var name = string.IsNullOrWhiteSpace(request.Name) ? table.Name : request.Name.Trim().ToUpperInvariant();
+        var siblings = await _tables.ListByCounterAsync(table.CounterId, ct);
+        if (siblings.Any(x => x.Id != table.Id && x.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            throw new ConflictException($"Table {name} already exists.");
+
+        table.Name = name;
+        table.Capacity = request.Capacity;
+        table.IsOpen = request.IsOpen;
+        if (!table.IsOpen) table.IsCleaning = false;
+        await _tables.SaveChangesAsync(ct);
+        if (CanSeat(table))
+            await SeatOpenTablesAsync(await RequireCounterAsync(table.CounterId, ct), ct);
+        await _realtime.BroadcastCounterAsync(table.CounterId, ct);
+        var token = table.CurrentTokenId is Guid id ? await _tokens.GetByIdAsync(id, ct) : null;
+        return MapTable(table, token);
+    }
+
+    public async Task<DiningTableDto> SetTableCleaningAsync(Guid tableId, bool cleaning, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var table = await RequireStaffTable(tableId, staffVenueId, ct);
+        if (!table.IsOpen)
+            throw new ConflictException("Open the table before changing cleaning.");
+        if (table.CurrentTokenId is not null)
+            throw new ConflictException("Guests are still seated at this table.");
+        table.IsCleaning = cleaning;
+        await _tables.SaveChangesAsync(ct);
+        if (!cleaning)
+            await SeatOpenTablesAsync(await RequireCounterAsync(table.CounterId, ct), ct);
+        await _realtime.BroadcastCounterAsync(table.CounterId, ct);
+        return MapTable(table, null);
+    }
+
     public async Task<TokenDto> CompleteAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default)
     {
         var token = await RequireStaffToken(tokenId, staffVenueId, ct);
@@ -173,7 +427,10 @@ public sealed class QueueService : IQueueService
             throw new ConflictException("Only the serving token can be completed.");
         token.Status = TokenStatuses.Completed;
         token.CompletedAtUtc = DateTime.UtcNow;
+        var freed = await ReleaseTableAsync(token, ct);
+        if (freed is not null) freed.IsCleaning = true;
         await _tokens.SaveChangesAsync(ct);
+        await _tables.SaveChangesAsync(ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
         var dto = await MapTokenAsync(token, ct, includePrivate: true);
         await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
@@ -185,9 +442,13 @@ public sealed class QueueService : IQueueService
         var token = await RequireStaffToken(tokenId, staffVenueId, ct);
         if (token.Status is not (TokenStatuses.Waiting or TokenStatuses.Serving))
             throw new ConflictException("Only waiting or serving tokens can be skipped.");
+        var wasServing = token.Status == TokenStatuses.Serving;
         token.Status = TokenStatuses.Skipped;
         token.CompletedAtUtc = DateTime.UtcNow;
+        var freed = wasServing ? await ReleaseTableAsync(token, ct) : null;
+        if (freed is not null) freed.IsCleaning = true;
         await _tokens.SaveChangesAsync(ct);
+        await _tables.SaveChangesAsync(ct);
         await NotifyAsync(token, $"{token.TokenNumber}: you were skipped. Please check with staff.", ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
         var dto = await MapTokenAsync(token, ct, includePrivate: true);
@@ -200,8 +461,13 @@ public sealed class QueueService : IQueueService
         var token = await RequireStaffToken(tokenId, staffVenueId, ct);
         if (token.Status != TokenStatuses.Serving)
             throw new ConflictException("Only the serving token can be recalled.");
+        var recent = await _logs.ListByTokenAsync(token.Id, ct);
+        if (recent.Any(x => x.Body.Contains("reminder", StringComparison.OrdinalIgnoreCase) && x.SentAtUtc > DateTime.UtcNow.AddSeconds(-30)))
+            throw new ConflictException("A reminder was already sent. Wait a moment before recalling again.");
         var counter = await _counters.GetByIdAsync(token.CounterId, ct);
-        await NotifyAsync(token, $"{token.TokenNumber}: reminder — please proceed to {counter?.Name}.", ct);
+        var table = token.TableId is Guid tableId ? await _tables.GetByIdAsync(tableId, ct) : null;
+        var destination = table is null ? counter?.Name : $"Table {table.Name}";
+        await NotifyAsync(token, $"{token.TokenNumber}: reminder — please proceed to {destination}.", ct);
         await _realtime.BroadcastCounterAsync(token.CounterId, ct);
         await _realtime.NotifyTokenAsync(token.Id, await MapTokenAsync(token, ct, includePrivate: false), ct);
         return await MapTokenAsync(token, ct, includePrivate: true);
@@ -283,6 +549,9 @@ public sealed class QueueService : IQueueService
 
     private async Task NotifyAsync(QueueToken token, string body, CancellationToken ct)
     {
+        var link = _links.TokenUrl(token.Id);
+        if (!string.IsNullOrWhiteSpace(link) && !body.Contains(link, StringComparison.OrdinalIgnoreCase))
+            body = $"{body} Track: {link}";
         var status = "Sent";
         var provider = "DemoOutbox";
         try
@@ -337,6 +606,8 @@ public sealed class QueueService : IQueueService
             var active = await _tokens.ListActiveByCounterAsync(c.Id, ct);
             var waitingCount = active.Count(x => x.Status == TokenStatuses.Waiting);
             var servingNow = active.Any(x => x.Status == TokenStatuses.Serving);
+            var tables = c.UsesTables ? await _tables.ListByCounterAsync(c.Id, ct) : Array.Empty<DiningTable>();
+            var freeTables = tables.Count(CanSeat);
             mapped.Add(new CounterDto
             {
                 Id = c.Id,
@@ -346,7 +617,12 @@ public sealed class QueueService : IQueueService
                 IsOpen = c.IsOpen,
                 WaitingCount = waitingCount,
                 NowServing = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving)?.TokenNumber,
-                EstimatedWaitMinutes = waitingCount == 0 && !servingNow ? 0 : Math.Max(1, waitingCount) * 4
+                EstimatedWaitMinutes = await QuoteMinutesAsync(c, c.UsesTables ? 2 : 1, null, ct),
+                UsesTables = c.UsesTables,
+                FreeTables = freeTables,
+                LargestTable = tables.Where(x => x.IsOpen).Select(x => x.Capacity).DefaultIfEmpty(0).Max(),
+                OnlineJoinOpen = c.OnlineJoinOpen,
+                TurnMinutes = TurnMinutes(c)
             });
         }
         return new VenueDto
@@ -365,6 +641,7 @@ public sealed class QueueService : IQueueService
         var counter = t.Counter ?? await _counters.GetByIdAsync(t.CounterId, ct);
         var venue = counter is null ? null : await _venues.GetByIdAsync(counter.VenueId, ct);
         var serving = await _tokens.GetServingAsync(t.CounterId, ct);
+        var table = t.TableId is Guid tableId ? await _tables.GetByIdAsync(tableId, ct) : null;
         var ahead = t.Status == TokenStatuses.Waiting
             ? await _tokens.CountWaitingAheadAsync(t.CounterId, t.Sequence, ct)
             : 0;
@@ -383,15 +660,189 @@ public sealed class QueueService : IQueueService
             Status = t.Status,
             PeopleAhead = ahead,
             Position = t.Status == TokenStatuses.Waiting ? ahead + 1 : 0,
-            EstimatedWaitMinutes = t.Status != TokenStatuses.Waiting ? 0 : ahead == 0 ? 1 : ahead * 4,
+            EstimatedWaitMinutes = t.Status != TokenStatuses.Waiting || counter is null ? 0 : await QuoteMinutesAsync(counter, t.PartySize, t.Sequence, ct),
             NowServing = serving?.TokenNumber,
+            PartySize = t.PartySize,
+            UsesTables = counter?.UsesTables == true,
+            TableName = table?.Name,
+            TableCapacity = table?.Capacity ?? 0,
             IssuedAtUtc = t.IssuedAtUtc,
             CalledAtUtc = t.CalledAtUtc
         };
     }
 
+    private async Task<TokenDto?> SeatNextFittingPartyAsync(Counter counter, CancellationToken ct)
+    {
+        var waiting = (await _tokens.ListActiveByCounterAsync(counter.Id, ct))
+            .Where(x => x.Status == TokenStatuses.Waiting)
+            .OrderBy(x => x.Sequence)
+            .ToList();
+        foreach (var party in waiting)
+        {
+            var table = await FindBestTableAsync(counter.Id, party.PartySize, ct);
+            if (table is null) continue;
+            await SeatPartyAsync(counter, party, table, ct);
+            return await MapTokenAsync(party, ct, includePrivate: true);
+        }
+
+        if (waiting.Count == 0) return null;
+        throw new ConflictException("No free table fits the waiting parties. Free a larger table or wait for one.");
+    }
+
+    private async Task<List<TokenDto>> SeatOpenTablesAsync(Counter counter, CancellationToken ct)
+    {
+        var seated = new List<TokenDto>();
+        while (true)
+        {
+            var waiting = (await _tokens.ListActiveByCounterAsync(counter.Id, ct))
+                .Where(x => x.Status == TokenStatuses.Waiting)
+                .OrderBy(x => x.Sequence)
+                .ToList();
+            QueueToken? party = null;
+            DiningTable? table = null;
+            foreach (var candidate in waiting)
+            {
+                table = await FindBestTableAsync(counter.Id, candidate.PartySize, ct);
+                if (table is null) continue;
+                party = candidate;
+                break;
+            }
+            if (party is null || table is null) return seated;
+            await SeatPartyAsync(counter, party, table, ct);
+            seated.Add(await MapTokenAsync(party, ct, includePrivate: true));
+        }
+    }
+
+    private async Task SeatPartyAsync(Counter counter, QueueToken party, DiningTable table, CancellationToken ct)
+    {
+        party.Status = TokenStatuses.Serving;
+        party.CalledAtUtc = DateTime.UtcNow;
+        party.TableId = table.Id;
+        table.CurrentTokenId = party.Id;
+        await _tokens.SaveChangesAsync(ct);
+        await _tables.SaveChangesAsync(ct);
+        await NotifyAsync(party, $"{party.TokenNumber}: your table is ready. Party of {party.PartySize}, please go to Table {table.Name}.", ct);
+        await NotifyUpcomingAsync(counter.Id, ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        await _realtime.NotifyTokenAsync(party.Id, await MapTokenAsync(party, ct, includePrivate: false), ct);
+    }
+
+    private async Task<DiningTable?> FindBestTableAsync(Guid counterId, int partySize, CancellationToken ct)
+        => (await _tables.ListByCounterAsync(counterId, ct))
+            .Where(x => CanSeat(x) && x.Capacity >= partySize)
+            .OrderBy(x => x.Capacity)
+            .ThenBy(x => x.Name)
+            .FirstOrDefault();
+
+    private async Task<int> QuoteMinutesAsync(Counter counter, int partySize, int? sequence, CancellationToken ct)
+    {
+        var turn = TurnMinutes(counter);
+        var active = await _tokens.ListActiveByCounterAsync(counter.Id, ct);
+        if (!counter.UsesTables)
+        {
+            var waitingAhead = sequence is int seq
+                ? active.Count(x => x.Status == TokenStatuses.Waiting && x.Sequence < seq)
+                : active.Count(x => x.Status == TokenStatuses.Waiting);
+            var serving = active.Any(x => x.Status == TokenStatuses.Serving);
+            if (waitingAhead == 0 && !serving) return 0;
+            return Math.Max(turn, waitingAhead * turn);
+        }
+
+        var tables = (await _tables.ListByCounterAsync(counter.Id, ct)).Where(x => x.IsOpen).ToList();
+        if (tables.Count == 0) return turn;
+        var readyAt = new Dictionary<Guid, int>();
+        foreach (var table in tables)
+        {
+            if (CanSeat(table)) readyAt[table.Id] = 0;
+            else if (table.IsCleaning) readyAt[table.Id] = Math.Min(10, turn);
+            else
+            {
+                var seated = active.FirstOrDefault(x => x.Id == table.CurrentTokenId);
+                var elapsed = seated?.CalledAtUtc is DateTime called
+                    ? Math.Max(0, (int)(DateTime.UtcNow - called).TotalMinutes)
+                    : 0;
+                readyAt[table.Id] = Math.Max(5, turn - elapsed);
+            }
+        }
+
+        int Seat(int size)
+        {
+            var choice = tables
+                .Where(x => x.Capacity >= size && readyAt.ContainsKey(x.Id))
+                .OrderBy(x => readyAt[x.Id])
+                .ThenBy(x => x.Capacity)
+                .FirstOrDefault();
+            if (choice is null) return turn;
+            var wait = readyAt[choice.Id];
+            readyAt[choice.Id] = wait + turn;
+            return wait;
+        }
+
+        foreach (var party in active.Where(x => x.Status == TokenStatuses.Waiting && (sequence is null || x.Sequence < sequence)).OrderBy(x => x.Sequence))
+            Seat(party.PartySize);
+        return Seat(Math.Max(1, partySize));
+    }
+
+    private async Task<DiningTable> RequireStaffTable(Guid tableId, Guid staffVenueId, CancellationToken ct)
+    {
+        var table = await _tables.GetByIdAsync(tableId, ct) ?? throw new NotFoundException("Table not found.");
+        if (table.VenueId != staffVenueId)
+            throw new ForbiddenAppException("This table belongs to another venue.");
+        return table;
+    }
+
+    private static DiningTableDto MapTable(DiningTable table, QueueToken? token) => new()
+    {
+        Id = table.Id,
+        CounterId = table.CounterId,
+        Name = table.Name,
+        Capacity = table.Capacity,
+        IsOpen = table.IsOpen,
+        IsCleaning = table.IsCleaning,
+        CurrentTokenId = table.CurrentTokenId,
+        TokenNumber = token?.TokenNumber,
+        CustomerName = token?.CustomerName,
+        PartySize = token?.PartySize ?? 0,
+        Status = TableStatus(table)
+    };
+
+    private static bool CanSeat(DiningTable table)
+        => table.IsOpen && !table.IsCleaning && table.CurrentTokenId is null;
+
+    private static string TableStatus(DiningTable table)
+        => !table.IsOpen ? "Closed" : table.CurrentTokenId is not null ? "Seated" : table.IsCleaning ? "Cleaning" : "Free";
+
+    private static int TurnMinutes(Counter counter)
+        => counter.TurnMinutes > 0 ? counter.TurnMinutes : counter.UsesTables ? 45 : 4;
+
+    private async Task<DiningTable> RequireFreeTableAsync(Guid tableId, Guid counterId, int partySize, CancellationToken ct)
+    {
+        var table = await _tables.GetByIdAsync(tableId, ct) ?? throw new NotFoundException("Table not found.");
+        if (table.CounterId != counterId) throw new ConflictException("That table belongs to another counter.");
+        if (!table.IsOpen) throw new ConflictException("That table is closed.");
+        if (table.IsCleaning) throw new ConflictException($"Table {table.Name} is being cleaned.");
+        if (table.CurrentTokenId is not null) throw new ConflictException($"Table {table.Name} is still occupied.");
+        if (table.Capacity < partySize) throw new ConflictException($"Table {table.Name} seats {table.Capacity}, which is too small for this party.");
+        return table;
+    }
+
+    private async Task<DiningTable?> ReleaseTableAsync(QueueToken token, CancellationToken ct)
+    {
+        if (token.TableId is not Guid tableId) return null;
+        var table = await _tables.GetByIdAsync(tableId, ct);
+        token.TableId = null;
+        if (table is not null && table.CurrentTokenId == token.Id)
+            table.CurrentTokenId = null;
+        return table;
+    }
+
+    private async Task<Counter> RequireCounterAsync(Guid counterId, CancellationToken ct)
+        => await _counters.GetByIdAsync(counterId, ct) ?? throw new NotFoundException("Counter not found.");
+
     private static string BuildIssuedMessage(TokenDto dto)
-        => $"{dto.TokenNumber}: token issued at {dto.VenueName} / {dto.CounterName}. People ahead: {dto.PeopleAhead}.";
+        => dto.UsesTables
+            ? $"{dto.TokenNumber}: token issued at {dto.VenueName} / {dto.CounterName} for a party of {dto.PartySize}. People ahead: {dto.PeopleAhead}."
+            : $"{dto.TokenNumber}: token issued at {dto.VenueName} / {dto.CounterName}. People ahead: {dto.PeopleAhead}.";
 
     private static string NormalizePhone(string phone)
     {

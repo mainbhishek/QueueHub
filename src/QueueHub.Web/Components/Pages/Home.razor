@@ -10,7 +10,7 @@
     <div>
         <p class="eyebrow">WALK-IN QUEUES</p>
         <h1>Take a token. Sit down. Walk up when your number is called.</h1>
-        <p class="lead">QueueHub is the phone ticket and the waiting-room board for restaurants and hospitals. Scan, join, and follow your place without standing in line.</p>
+        <p class="lead">QueueHub is the phone ticket and the waiting-room board for restaurants, hotels, and hospitals. Dining parties enter how many people are coming, and a free table is allocated when it fits.</p>
         <div class="hero-actions">
             <a class="btn btn-primary" href="#venues">Choose a venue</a>
             <a class="btn btn-ghost" href="/track">Find my token</a>
@@ -70,7 +70,11 @@ else
                         <li>
                             <span>
                                 <strong>@c.Name</strong>
-                                <small>@(c.WaitingCount == 1 ? "1 waiting" : $"{c.WaitingCount} waiting") · @(c.EstimatedWaitMinutes == 0 ? "No wait" : $"~{c.EstimatedWaitMinutes} min")</small>
+                                <small>@(!c.OnlineJoinOpen
+                                    ? "Online join paused"
+                                    : c.UsesTables
+                                    ? $"{c.FreeTables} tables free · {(c.WaitingCount == 1 ? "1 party waiting" : $"{c.WaitingCount} parties waiting")} · quote {(c.EstimatedWaitMinutes <= 0 ? "now" : $"~{c.EstimatedWaitMinutes} min")}"
+                                    : $"{(c.WaitingCount == 1 ? "1 waiting" : $"{c.WaitingCount} waiting")} · {(c.EstimatedWaitMinutes == 0 ? "No wait" : $"~{c.EstimatedWaitMinutes} min")}")</small>
                             </span>
                             <strong class="now-chip">@(c.NowServing ?? "Ready")</strong>
                             <a class="btn btn-ghost btn-small" href="/v/@venue.Slug?counter=@c.Id">Join</a>

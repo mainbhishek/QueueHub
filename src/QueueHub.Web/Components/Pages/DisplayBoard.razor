@@ -27,13 +27,26 @@ else
         </header>
         <div class="board-main">
             <div class="now @(_flash ? "flash" : "")">
-                <p>Now serving</p>
-                <strong>@(_board.NowServing ?? "—")</strong>
-                <small>@_board.WaitingCount waiting</small>
+                <p>@(_board.UsesTables ? "Tables free" : "Now serving")</p>
+                <strong>@(_board.UsesTables ? _board.FreeTables.ToString() : (_board.NowServing ?? "—"))</strong>
+                <small>@(_board.UsesTables ? $"{_board.WaitingCount} parties waiting · quote {(_board.EstimatedWaitMinutes <= 0 ? "now" : $"~{_board.EstimatedWaitMinutes} min")} for a party of 2" : $"{_board.WaitingCount} waiting")</small>
+                @if (!_board.OnlineJoinOpen)
+                {
+                    <small>Online joining is paused. Please see the host.</small>
+                }
+                @if (_board.UsesTables && _board.SeatedTables.Count > 0)
+                {
+                    <div class="next-row seated-row">
+                        @foreach (var seat in _board.SeatedTables)
+                        {
+                            <span>@seat</span>
+                        }
+                    </div>
+                }
             </div>
             <aside class="board-side">
                 <p class="eyebrow">SCAN TO JOIN</p>
-                <QrMark Path="@JoinPath" Caption="Take a token on your phone" />
+                <QrMark Path="@JoinPath" Caption="Take a token on your phone" ShowUrl="true" />
                 <div class="next">
                     <p>Up next</p>
                     <div class="next-row">

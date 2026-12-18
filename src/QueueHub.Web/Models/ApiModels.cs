@@ -22,6 +22,26 @@ public sealed class CounterDto
     public int WaitingCount { get; set; }
     public string? NowServing { get; set; }
     public int EstimatedWaitMinutes { get; set; }
+    public bool UsesTables { get; set; }
+    public int FreeTables { get; set; }
+    public int LargestTable { get; set; }
+    public bool OnlineJoinOpen { get; set; } = true;
+    public int TurnMinutes { get; set; }
+}
+
+public sealed class DiningTableDto
+{
+    public Guid Id { get; set; }
+    public Guid CounterId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Capacity { get; set; }
+    public bool IsOpen { get; set; }
+    public bool IsCleaning { get; set; }
+    public Guid? CurrentTokenId { get; set; }
+    public string? TokenNumber { get; set; }
+    public string? CustomerName { get; set; }
+    public int PartySize { get; set; }
+    public string Status { get; set; } = "Free";
 }
 
 public sealed class TokenDto
@@ -41,6 +61,10 @@ public sealed class TokenDto
     public int Position { get; set; }
     public int EstimatedWaitMinutes { get; set; }
     public string? NowServing { get; set; }
+    public int PartySize { get; set; }
+    public bool UsesTables { get; set; }
+    public string? TableName { get; set; }
+    public int TableCapacity { get; set; }
     public DateTime IssuedAtUtc { get; set; }
     public DateTime? CalledAtUtc { get; set; }
 }
@@ -67,6 +91,11 @@ public sealed class DisplayBoardDto
     public string CounterName { get; set; } = string.Empty;
     public string? NowServing { get; set; }
     public int WaitingCount { get; set; }
+    public bool UsesTables { get; set; }
+    public int FreeTables { get; set; }
+    public int EstimatedWaitMinutes { get; set; }
+    public bool OnlineJoinOpen { get; set; } = true;
+    public List<string> SeatedTables { get; set; } = new();
     public List<string> NextTokens { get; set; } = new();
     public List<TokenDto> Waiting { get; set; } = new();
 }
@@ -109,12 +138,29 @@ public sealed class LoginFormModel
     [Required] public string Password { get; set; } = string.Empty;
 }
 
+public sealed class WaitQuoteDto
+{
+    public Guid CounterId { get; set; }
+    public int PartySize { get; set; }
+    public int EstimatedWaitMinutes { get; set; }
+    public int FreeTables { get; set; }
+}
+
+public sealed class WalkInFormModel
+{
+    public string CustomerName { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string NotifyChannel { get; set; } = "WhatsApp";
+    public int PartySize { get; set; } = 2;
+}
+
 public sealed class JoinFormModel
 {
     [Required] public Guid CounterId { get; set; }
     [Required, MinLength(2), MaxLength(80)] public string CustomerName { get; set; } = string.Empty;
     [Required, MinLength(10), MaxLength(15)] public string Phone { get; set; } = string.Empty; // 10-digit or with country code
     [Required] public string NotifyChannel { get; set; } = "WhatsApp";
+    [Range(1, 12)] public int PartySize { get; set; } = 2;
 }
 
 public sealed class StaffProfile

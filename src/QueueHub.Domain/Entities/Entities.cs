@@ -20,6 +20,21 @@ public class Counter
     public string Prefix { get; set; } = "A";
     public int NextNumber { get; set; } = 1;
     public bool IsOpen { get; set; } = true;
+    public bool UsesTables { get; set; }
+    public bool OnlineJoinOpen { get; set; } = true;
+    public int TurnMinutes { get; set; } = 4;
+}
+
+public class DiningTable
+{
+    public Guid Id { get; set; }
+    public Guid VenueId { get; set; }
+    public Guid CounterId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Capacity { get; set; }
+    public bool IsOpen { get; set; } = true;
+    public bool IsCleaning { get; set; }
+    public Guid? CurrentTokenId { get; set; }
 }
 
 public class QueueToken
@@ -33,6 +48,8 @@ public class QueueToken
     public string Phone { get; set; } = string.Empty;
     public string NotifyChannel { get; set; } = NotifyChannels.WhatsApp;
     public string Status { get; set; } = TokenStatuses.Waiting;
+    public int PartySize { get; set; } = 1;
+    public Guid? TableId { get; set; }
     public DateTime IssuedAtUtc { get; set; }
     public DateTime? CalledAtUtc { get; set; }
     public DateTime? CompletedAtUtc { get; set; }
@@ -65,6 +82,7 @@ public static class VenueTypes
 {
     public const string Restaurant = "Restaurant";
     public const string Hospital = "Hospital";
+    public const string Hotel = "Hotel";
 }
 
 public static class TokenStatuses

@@ -13,4 +13,8 @@ public sealed class BoardsController : ControllerBase
     [HttpGet("{counterId:guid}")]
     public async Task<ActionResult<DisplayBoardDto>> Get(Guid counterId, CancellationToken ct)
         => Ok(await _queue.GetBoardAsync(counterId, ct));
+
+    [HttpGet("{counterId:guid}/quote")]
+    public async Task<ActionResult<WaitQuoteDto>> Quote(Guid counterId, [FromQuery] int partySize, CancellationToken ct)
+        => Ok(await _queue.QuoteWaitAsync(counterId, partySize <= 0 ? 2 : partySize, ct));
 }

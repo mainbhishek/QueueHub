@@ -34,7 +34,11 @@ else
                 <div class="meter" style="--progress:@ProgressWidth">
                     <span></span>
                 </div>
-                <p class="hint">Position @_token.Position in line</p>
+                <p class="hint">Position @_token.Position in line@(_token.UsesTables ? $" · party of {_token.PartySize}" : "")</p>
+            }
+            else if (_token.Status == "Serving" && _token.UsesTables)
+            {
+                <p class="hint">Party of @_token.PartySize@(!string.IsNullOrWhiteSpace(_token.TableName) ? $" · Table {_token.TableName} seats {_token.TableCapacity}" : "")</p>
             }
             <div class="token-stats">
                 <div><span>Now serving</span><strong>@(_token.NowServing ?? "—")</strong></div>
@@ -111,6 +115,7 @@ else
         : (_token?.Status.ToLowerInvariant() ?? "");
     private string StatusLabel => _token?.Status switch
     {
+        "Waiting" when _token.UsesTables => "Waiting for a table",
         "Waiting" when _token.PeopleAhead == 0 => "You're next",
         "Waiting" => "Waiting",
         "Serving" => "Your turn — go now",
@@ -118,12 +123,14 @@ else
     };
     private string WaitLabel => _token is null || _token.Status != "Waiting"
         ? "—"
-        : _token.PeopleAhead == 0 ? "Soon" : $"~{_token.EstimatedWaitMinutes} min";
+        : _token.EstimatedWaitMinutes <= 0 ? "Now" : $"~{_token.EstimatedWaitMinutes} min";
     private string ProgressWidth => _token is null || _token.Position <= 1 ? "100%" : $"{Math.Max(12, 100 - ((_token.Position - 1) * 12))}%";
     private string StatusMessage => _token?.Status switch
     {
+        "Waiting" when _token.UsesTables => $"No free table fits a party of {_token.PartySize} yet. Keep this page open. We will assign a table when one is free.",
         "Waiting" when _token.PeopleAhead == 0 => $"Please stay nearby. {_token.NowServing ?? "No one"} is being served, and you will be called next.",
         "Waiting" => $"{_token.PeopleAhead} {(_token.PeopleAhead == 1 ? "person" : "people")} ahead. Now serving {_token.NowServing ?? "—"}. You can wait away from the counter.",
+        "Serving" when !string.IsNullOrWhiteSpace(_token.TableName) => $"It's your turn. Party of {_token.PartySize}, please go to Table {_token.TableName}, which seats {_token.TableCapacity}.",
         "Serving" => $"It's your turn. Please go to {_token.CounterName} now.",
         "Cancelled" => "You left this queue. Get a new token if you still need service.",
         "Skipped" => "This token was skipped. Please check with staff.",

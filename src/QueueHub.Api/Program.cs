@@ -13,6 +13,7 @@ using QueueHub.Infrastructure.Persistence;
 using QueueHub.Infrastructure.Security;
 
 var builder = WebApplication.CreateBuilder(args);
+ApplyDeliveryEnvironment(builder.Configuration);
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddSignalR();
@@ -80,8 +81,12 @@ builder.Services.AddAuthorization(options =>
         .RequireAuthenticatedUser()
         .Build();
 });
+var webOrigins = new List<string> { "https://localhost:7501", "http://localhost:5501" };
+var publicWebUrl = builder.Configuration["PublicWebUrl"];
+if (!string.IsNullOrWhiteSpace(publicWebUrl))
+    webOrigins.Add(publicWebUrl.Trim().TrimEnd('/'));
 builder.Services.AddCors(o => o.AddPolicy("BlazorClient", p =>
-    p.WithOrigins("https://localhost:7501", "http://localhost:5501")
+    p.WithOrigins(webOrigins.Distinct(StringComparer.OrdinalIgnoreCase).ToArray())
         .AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
 
 var app = builder.Build();
@@ -90,7 +95,9 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher>();
     await db.Database.EnsureCreatedAsync();
+    await QueueHub.Infrastructure.Persistence.SchemaPatch.ApplyAsync(db);
     await QueueHub.Infrastructure.DependencyInjection.SeedAsync(db, hasher);
+    await QueueHub.Infrastructure.DependencyInjection.EnsureCatalogAsync(db, hasher);
 }
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
@@ -119,5 +126,20 @@ app.Run();
 
 static string ClientKey(HttpContext context) =>
     context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+static void ApplyDeliveryEnvironment(ConfigurationManager configuration)
+{
+    void Map(string envName, string key)
+    {
+        var value = Environment.GetEnvironmentVariable(envName);
+        if (!string.IsNullOrWhiteSpace(value)) configuration[key] = value;
+    }
+
+    Map("TWILIO_ACCOUNT_SID", "Twilio:AccountSid");
+    Map("TWILIO_AUTH_TOKEN", "Twilio:AuthToken");
+    Map("TWILIO_WHATSAPP_FROM", "Twilio:WhatsAppFrom");
+    Map("TWILIO_SMS_FROM", "Twilio:SmsFrom");
+    Map("QUEUEHUB_PUBLIC_WEB_URL", "PublicWebUrl");
+}
 
 public partial class Program;

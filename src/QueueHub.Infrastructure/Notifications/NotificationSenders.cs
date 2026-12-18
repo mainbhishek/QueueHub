@@ -54,7 +54,7 @@ public sealed class CompositeNotificationSender : INotificationSender, INotifica
             SmsReady = sms,
             Mode = live ? "Live" : "Demo",
             Detail = live
-                ? "Turn alerts are saved on the live token page and also sent to the customer phone on the matching WhatsApp or SMS channel."
+                ? "Turn alerts are saved on the live token page and sent to the customer phone on each configured WhatsApp or SMS channel."
                 : "Turn alerts are working: they are saved on the live token page and staff outbox. They are not sent to a real phone until Twilio WhatsApp / SMS keys are added."
         };
     }

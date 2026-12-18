@@ -33,9 +33,33 @@ public sealed class CounterRepository : ICounterRepository
 
     public async Task<IReadOnlyList<Counter>> ListByVenueAsync(Guid venueId, CancellationToken ct = default)
         => await _db.Counters.Where(x => x.VenueId == venueId)
-            .OrderBy(x => x.Prefix == "LAB" || x.Prefix == "TKW" ? 1 : 0)
+            .OrderBy(x => x.Prefix == "LAB" || x.Prefix == "TKW" || x.Prefix == "RCP" ? 1 : 0)
             .ThenBy(x => x.Name)
             .ToListAsync(ct);
+
+    public Task SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
+}
+
+public sealed class TableRepository : ITableRepository
+{
+    private readonly AppDbContext _db;
+    public TableRepository(AppDbContext db) => _db = db;
+
+    public Task<DiningTable?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        => _db.DiningTables.FirstOrDefaultAsync(x => x.Id == id, ct);
+
+    public async Task<IReadOnlyList<DiningTable>> ListByCounterAsync(Guid counterId, CancellationToken ct = default)
+        => await _db.DiningTables.Where(x => x.CounterId == counterId)
+            .OrderBy(x => x.Capacity).ThenBy(x => x.Name)
+            .ToListAsync(ct);
+
+    public async Task<IReadOnlyList<DiningTable>> ListByVenueAsync(Guid venueId, CancellationToken ct = default)
+        => await _db.DiningTables.Where(x => x.VenueId == venueId)
+            .OrderBy(x => x.Name)
+            .ToListAsync(ct);
+
+    public async Task AddAsync(DiningTable table, CancellationToken ct = default)
+        => await _db.DiningTables.AddAsync(table, ct);
 
     public Task SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
 }

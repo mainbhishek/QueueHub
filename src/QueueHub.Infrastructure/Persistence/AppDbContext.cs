@@ -9,6 +9,7 @@ public sealed class AppDbContext : DbContext
 
     public DbSet<Venue> Venues => Set<Venue>();
     public DbSet<Counter> Counters => Set<Counter>();
+    public DbSet<DiningTable> DiningTables => Set<DiningTable>();
     public DbSet<QueueToken> Tokens => Set<QueueToken>();
     public DbSet<StaffUser> StaffUsers => Set<StaffUser>();
     public DbSet<NotificationLog> NotificationLogs => Set<NotificationLog>();
@@ -31,6 +32,13 @@ public sealed class AppDbContext : DbContext
             e.HasKey(x => x.Id);
             e.Property(x => x.Name).HasMaxLength(80);
             e.Property(x => x.Prefix).HasMaxLength(8);
+        });
+
+        modelBuilder.Entity<DiningTable>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.CounterId, x.Name }).IsUnique();
+            e.Property(x => x.Name).HasMaxLength(20);
         });
 
         modelBuilder.Entity<QueueToken>(e =>
@@ -60,7 +68,7 @@ public sealed class AppDbContext : DbContext
             e.HasKey(x => x.Id);
             e.Property(x => x.Channel).HasMaxLength(20);
             e.Property(x => x.Phone).HasMaxLength(20);
-            e.Property(x => x.Body).HasMaxLength(500);
+            e.Property(x => x.Body).HasMaxLength(800);
             e.Property(x => x.Status).HasMaxLength(20);
             e.Property(x => x.Provider).HasMaxLength(40);
             e.HasIndex(x => x.SentAtUtc);

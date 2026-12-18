@@ -16,6 +16,15 @@ public interface ICounterRepository
     Task SaveChangesAsync(CancellationToken ct = default);
 }
 
+public interface ITableRepository
+{
+    Task<DiningTable?> GetByIdAsync(Guid id, CancellationToken ct = default);
+    Task<IReadOnlyList<DiningTable>> ListByCounterAsync(Guid counterId, CancellationToken ct = default);
+    Task<IReadOnlyList<DiningTable>> ListByVenueAsync(Guid venueId, CancellationToken ct = default);
+    Task AddAsync(DiningTable table, CancellationToken ct = default);
+    Task SaveChangesAsync(CancellationToken ct = default);
+}
+
 public interface ITokenRepository
 {
     Task<QueueToken?> GetByIdAsync(Guid id, CancellationToken ct = default);
@@ -82,4 +91,10 @@ public interface IQueueRealtime
 {
     Task BroadcastCounterAsync(Guid counterId, CancellationToken ct = default);
     Task NotifyTokenAsync(Guid tokenId, object payload, CancellationToken ct = default);
+}
+
+public interface IPublicSiteLinks
+{
+    string TokenUrl(Guid tokenId);
+    string SiteBaseUrl { get; }
 }

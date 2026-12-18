@@ -9,7 +9,7 @@
     <div class="auth-card">
         <p class="eyebrow">STAFF CONSOLE</p>
         <h1>Sign in</h1>
-        <p class="muted">Call the next token, skip no-shows, and review the alert outbox.</p>
+        <p class="muted">Call the next token, seat dining parties by table size, and review the alert outbox.</p>
         <EditForm Model="_model" OnValidSubmit="HandleAsync">
             <DataAnnotationsValidator />
             <div class="field">
@@ -29,6 +29,7 @@
             <p class="demo-title">Demo staff</p>
             <button class="demo-chip" type="button" @onclick='() => Fill("spice@queue.local", "Spice123!")'>Restaurant</button>
             <button class="demo-chip" type="button" @onclick='() => Fill("citycare@queue.local", "Care123!")'>Hospital</button>
+            <button class="demo-chip" type="button" @onclick='() => Fill("harbour@queue.local", "Hotel123!")'>Hotel</button>
         </div>
     </div>
 </section>

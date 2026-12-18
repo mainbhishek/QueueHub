@@ -9,19 +9,32 @@
 <PageTitle>Staff console · QueueHub</PageTitle>
 
 @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+@if (_notify is not null)
+{
+    <div class="notice @(_notify.LiveDeliveryEnabled ? "ok" : "warn") compact">
+        <strong>@(_notify.LiveDeliveryEnabled ? "Phone delivery is on" : "Phone delivery is off")</strong>
+        <p>@_notify.Detail</p>
+    </div>
+}
 
 <section class="staff-head">
     <div>
         <p class="eyebrow">STAFF CONSOLE</p>
         <h1>@(_profile?.VenueName ?? "Queue")</h1>
-        <p class="muted">Call the next token when the counter is free. The customer page, waiting-room board, and alert outbox update together.</p>
+        <p class="muted">@(UsesTables
+            ? "Add walk-ins, edit party size, seat a chosen table, and mark a table ready after cleaning. Walk-ins stay waiting until you seat them."
+            : "Add walk-ins, call the next token, and pause online joining during a rush.")</p>
     </div>
     <div class="actions">
-        <button class="btn btn-primary btn-call" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">Call next</button>
-        @if (_serving is not null)
+        <button class="btn btn-primary btn-call" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">@(UsesTables ? "Seat next party" : "Call next")</button>
+        @if (!UsesTables && _serving is not null)
         {
             <button class="btn btn-ghost" type="button" @onclick="() => RecallAsync(_serving.Id)">Recall</button>
             <button class="btn btn-ghost" type="button" @onclick="() => CompleteAsync(_serving.Id)">Complete</button>
+        }
+        @if (_counter is not null)
+        {
+            <button class="btn btn-ghost" type="button" @onclick="ToggleOnlineJoinAsync">@(_counter.OnlineJoinOpen ? "Pause online join" : "Resume online join")</button>
         }
     </div>
 </section>
@@ -33,29 +46,98 @@
         {
             <button type="button" class="pick @(_counterId == c.Id ? "active" : "")" @onclick="() => SelectAsync(c.Id)">
                 <strong>@c.Name</strong>
-                <span>Now serving @(ServingLabel(c.Id)) · @WaitingCount(c.Id) waiting</span>
+                <span>@CounterSubtitle(c)</span>
             </button>
         }
     </div>
 }
 
 <div class="staff-kpis">
-    <div><span>Now serving</span><strong>@(_serving?.TokenNumber ?? "—")</strong></div>
+    <div><span>@(UsesTables ? "Tables free" : "Now serving")</span><strong>@(UsesTables ? _tables.Count(t => t.Status == "Free").ToString() : (_serving?.TokenNumber ?? "—"))</strong></div>
     <div><span>Waiting</span><strong>@_waiting.Count</strong></div>
-    <div><span>Est. clear</span><strong>@(_waiting.Count == 0 ? "Clear" : $"~{_waiting.Count * 4} min")</strong></div>
+    <div><span>@(UsesTables ? "Quoted wait" : "Est. clear")</span><strong>@(UsesTables ? WaitText(_counter?.EstimatedWaitMinutes ?? 0) : (_waiting.Count == 0 ? "Clear" : $"~{_waiting.Count * Math.Max(1, _counter?.TurnMinutes ?? 4)} min"))</strong></div>
 </div>
+
+@if (UsesTables)
+{
+    <div class="table-grid">
+        @foreach (var table in _tables)
+        {
+            <article class="table-card @TableClass(table)">
+                <strong>Table @table.Name</strong>
+                <span>Seats @table.Capacity · @table.Status</span>
+                @if (table.CurrentTokenId is null)
+                {
+                    <small>@(table.Status == "Free" ? $"Ready for a party of up to {table.Capacity}" : table.Status == "Cleaning" ? "Cleaning — mark ready to seat the next party" : "Closed")</small>
+                }
+                else
+                {
+                    <small>@table.TokenNumber · @table.CustomerName · party of @table.PartySize</small>
+                }
+                <div class="table-edit">
+                    <label>Seats <input class="input" type="number" min="1" max="20" value="@table.Capacity" @onchange="e => ChangeSeatsAsync(table, e)" /></label>
+                </div>
+                <div class="actions">
+                    @if (table.CurrentTokenId is Guid seatedId)
+                    {
+                        <button class="btn btn-ghost btn-small" type="button" @onclick="() => RecallAsync(seatedId)">Recall</button>
+                        <button class="btn btn-primary btn-small" type="button" @onclick="() => CompleteAsync(seatedId)">Guests left</button>
+                    }
+                    else if (table.Status == "Cleaning")
+                    {
+                        <button class="btn btn-primary btn-small" type="button" @onclick="() => SetCleaningAsync(table.Id, false)">Table ready</button>
+                    }
+                    else if (table.Status == "Free")
+                    {
+                        <button class="btn btn-ghost btn-small" type="button" @onclick="() => SetCleaningAsync(table.Id, true)">Mark cleaning</button>
+                        <button class="btn btn-ghost btn-small" type="button" @onclick="() => SetOpenAsync(table, false)">Close</button>
+                    }
+                    else
+                    {
+                        <button class="btn btn-primary btn-small" type="button" @onclick="() => SetOpenAsync(table, true)">Open table</button>
+                    }
+                </div>
+            </article>
+        }
+    </div>
+    <div class="host-form">
+        <input class="input" placeholder="New table, e.g. T7" @bind="_newTableName" />
+        <input class="input" type="number" min="1" max="20" @bind="_newTableSeats" />
+        <button class="btn btn-ghost" type="button" @onclick="AddTableAsync">Add table</button>
+    </div>
+}
+
+<section class="panel host-panel">
+    <h2>Add walk-in</h2>
+    <div class="host-form">
+        <input class="input" placeholder="Guest name" @bind="_walkIn.CustomerName" />
+        @if (UsesTables)
+        {
+            <input class="input" type="number" min="1" max="12" @bind="_walkIn.PartySize" />
+        }
+        <input class="input" placeholder="Mobile number" @bind="_walkIn.Phone" />
+        <select class="input" @bind="_walkIn.NotifyChannel">
+            <option>WhatsApp</option>
+            <option value="SMS">SMS</option>
+        </select>
+        <button class="btn btn-primary" type="button" @onclick="WalkInAsync" disabled="@_busy">Add to queue</button>
+    </div>
+</section>
 
 <div class="staff-grid">
     <section class="panel">
-        <h2>Now serving</h2>
-        @if (_serving is null)
+        @if (!UsesTables)
         {
-            <p class="muted">No token is being served. Call next when ready.</p>
-        }
-        else
-        {
-            <p class="token-number small">@_serving.TokenNumber</p>
-            <p>@_serving.CustomerName · @_serving.Phone · @_serving.NotifyChannel</p>
+            <h2>Now serving</h2>
+            @if (_serving is null)
+            {
+                <p class="muted">No token is being served. Call next when ready.</p>
+            }
+            else
+            {
+                <p class="token-number small">@_serving.TokenNumber</p>
+                <p>@_serving.CustomerName · @_serving.Phone · @_serving.NotifyChannel</p>
+            }
         }
         <h2>Waiting</h2>
         @if (_waiting.Count == 0)
@@ -70,9 +152,28 @@
                     <li>
                         <div>
                             <strong>@t.TokenNumber</strong>
-                            <span>@t.CustomerName · @t.NotifyChannel · waiting @Waited(t)</span>
+                            <span>@t.CustomerName · @(UsesTables ? $"party of {t.PartySize} · " : "")@t.NotifyChannel · waiting @Waited(t) · quote @WaitText(t.EstimatedWaitMinutes)</span>
+                            @if (UsesTables)
+                            {
+                                <div class="party-step">
+                                    <label>Party <input class="input" type="number" min="1" max="12" value="@t.PartySize" @onchange="e => ChangePartyAsync(t.Id, e)" /></label>
+                                    <select class="input" value="@SelectedTable(t.Id)" @onchange="e => ChooseTable(t.Id, e)">
+                                        <option value="">Best fit</option>
+                                        @foreach (var table in FittingTables(t.PartySize))
+                                        {
+                                            <option value="@table.Id">@table.Name · seats @table.Capacity</option>
+                                        }
+                                    </select>
+                                </div>
+                            }
                         </div>
-                        <button class="btn btn-ghost" type="button" @onclick="() => SkipAsync(t.Id)">Skip</button>
+                        <div class="actions">
+                            @if (UsesTables)
+                            {
+                                <button class="btn btn-primary btn-small" type="button" @onclick="() => SeatAsync(t.Id)">Seat</button>
+                            }
+                            <button class="btn btn-ghost" type="button" @onclick="() => SkipAsync(t.Id)">Skip</button>
+                        </div>
                     </li>
                 }
             </ul>
@@ -117,16 +218,25 @@
     private VenueDto? _venue;
     private Guid _counterId;
     private List<TokenDto> _active = new();
+    private List<DiningTableDto> _tables = new();
     private List<NotificationLogDto> _notes = new();
+    private NotificationStatusDto? _notify;
+    private WalkInFormModel _walkIn = new();
+    private Dictionary<Guid, Guid?> _chosenTables = new();
+    private string _newTableName = string.Empty;
+    private int _newTableSeats = 2;
     private string? _error;
     private bool _busy;
     private Func<Guid, Task>? _handler;
     private TokenDto? _serving => _active.FirstOrDefault(x => x.Status == "Serving");
     private List<TokenDto> _waiting => _active.Where(x => x.Status == "Waiting").ToList();
+    private CounterDto? _counter => _venue?.Counters.FirstOrDefault(c => c.Id == _counterId);
+    private bool UsesTables => _counter?.UsesTables == true;
 
     protected override async Task OnInitializedAsync()
     {
         _profile = await Tokens.GetProfileAsync();
+        try { _notify = await Api.GetNotificationStatusAsync(); } catch { }
         await LoadVenueAsync();
         try
         {
@@ -135,6 +245,7 @@
             {
                 if (id == _counterId || _counterId == Guid.Empty)
                 {
+                    await LoadVenueAsync(keepSelection: true);
                     await RefreshQueueAsync();
                     await InvokeAsync(StateHasChanged);
                 }
@@ -144,7 +255,7 @@
         catch { }
     }
 
-    private async Task LoadVenueAsync()
+    private async Task LoadVenueAsync(bool keepSelection = false)
     {
         try
         {
@@ -155,7 +266,7 @@
                 _error = "This staff account is not linked to a venue.";
                 return;
             }
-            if (_venue.Counters.Count > 0)
+            if (!keepSelection && _venue.Counters.Count > 0)
                 await SelectAsync(_venue.Counters[0].Id);
         }
         catch (Exception ex) { _error = ex.Message; }
@@ -174,6 +285,7 @@
         try
         {
             _active = (await Api.GetActiveAsync(_counterId)).ToList();
+            _tables = UsesTables ? (await Api.GetTablesAsync(_counterId)).ToList() : new();
             _notes = (await Api.GetNotificationsAsync()).ToList();
             _error = null;
         }
@@ -190,6 +302,107 @@
         }
         catch (Exception ex) { _error = ex.Message; }
         finally { _busy = false; }
+    }
+
+    private async Task WalkInAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Api.WalkInAsync(_counterId, _walkIn);
+            _walkIn = new WalkInFormModel { PartySize = UsesTables ? 2 : 1 };
+            await LoadVenueAsync(keepSelection: true);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task ToggleOnlineJoinAsync()
+    {
+        if (_counter is null) return;
+        try
+        {
+            await Api.SetOnlineJoinAsync(_counterId, !_counter.OnlineJoinOpen);
+            await LoadVenueAsync(keepSelection: true);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task AddTableAsync()
+    {
+        try
+        {
+            await Api.AddTableAsync(_counterId, _newTableName, _newTableSeats);
+            _newTableName = string.Empty;
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task ChangeSeatsAsync(DiningTableDto table, ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var seats)) return;
+        try
+        {
+            await Api.UpdateTableAsync(table.Id, table.Name, seats, table.IsOpen);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SetOpenAsync(DiningTableDto table, bool open)
+    {
+        try
+        {
+            await Api.UpdateTableAsync(table.Id, table.Name, table.Capacity, open);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SetCleaningAsync(Guid tableId, bool cleaning)
+    {
+        try
+        {
+            await Api.SetTableCleaningAsync(tableId, cleaning);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task ChangePartyAsync(Guid tokenId, ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var size)) return;
+        try
+        {
+            await Api.UpdatePartySizeAsync(tokenId, size);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private void ChooseTable(Guid tokenId, ChangeEventArgs e)
+    {
+        _chosenTables[tokenId] = Guid.TryParse(e.Value?.ToString(), out var tableId) ? tableId : null;
+    }
+
+    private string SelectedTable(Guid tokenId)
+        => _chosenTables.TryGetValue(tokenId, out var tableId) && tableId is Guid id ? id.ToString() : string.Empty;
+
+    private IEnumerable<DiningTableDto> FittingTables(int partySize)
+        => _tables.Where(t => t.Status == "Free" && t.Capacity >= partySize);
+
+    private async Task SeatAsync(Guid id)
+    {
+        try
+        {
+            _chosenTables.TryGetValue(id, out var tableId);
+            await Api.SeatAsync(id, tableId);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
     }
 
     private async Task CompleteAsync(Guid id)
@@ -216,11 +429,29 @@
         catch (Exception ex) { _error = ex.Message; }
     }
 
+    private string CounterSubtitle(CounterDto counter)
+    {
+        var paused = counter.OnlineJoinOpen ? "" : " · online join paused";
+        if (counter.UsesTables)
+        {
+            var free = _counterId == counter.Id ? _tables.Count(t => t.Status == "Free") : counter.FreeTables;
+            var waiting = WaitingCount(counter.Id);
+            return $"{free} tables free · {waiting} {(waiting == 1 ? "party" : "parties")} waiting{paused}";
+        }
+
+        return $"Now serving {ServingLabel(counter.Id)} · {WaitingCount(counter.Id)} waiting{paused}";
+    }
+
     private string ServingLabel(Guid counterId)
         => _counterId == counterId ? (_serving?.TokenNumber ?? "—") : (_venue?.Counters.FirstOrDefault(c => c.Id == counterId)?.NowServing ?? "—");
 
     private int WaitingCount(Guid counterId)
         => _counterId == counterId ? _waiting.Count : (_venue?.Counters.FirstOrDefault(c => c.Id == counterId)?.WaitingCount ?? 0);
+
+    private static string TableClass(DiningTableDto table)
+        => table.Status == "Free" ? "free" : table.Status == "Seated" ? "busy" : "held";
+
+    private static string WaitText(int minutes) => minutes <= 0 ? "Now" : $"~{minutes} min";
 
     private static string Waited(TokenDto token)
     {

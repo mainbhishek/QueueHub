@@ -4,6 +4,9 @@ using QueueHub.Web.Components;
 using QueueHub.Web.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+var publicBase = Environment.GetEnvironmentVariable("QUEUEHUB_PUBLIC_WEB_URL");
+if (!string.IsNullOrWhiteSpace(publicBase))
+    builder.Configuration["PublicBaseUrl"] = publicBase.Trim().TrimEnd('/');
 
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)

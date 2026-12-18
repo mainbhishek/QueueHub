@@ -22,6 +22,26 @@ public sealed class CounterDto
     public int WaitingCount { get; set; }
     public string? NowServing { get; set; }
     public int EstimatedWaitMinutes { get; set; }
+    public bool UsesTables { get; set; }
+    public int FreeTables { get; set; }
+    public int LargestTable { get; set; }
+    public bool OnlineJoinOpen { get; set; } = true;
+    public int TurnMinutes { get; set; }
+}
+
+public sealed class DiningTableDto
+{
+    public Guid Id { get; set; }
+    public Guid CounterId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public int Capacity { get; set; }
+    public bool IsOpen { get; set; }
+    public bool IsCleaning { get; set; }
+    public Guid? CurrentTokenId { get; set; }
+    public string? TokenNumber { get; set; }
+    public string? CustomerName { get; set; }
+    public int PartySize { get; set; }
+    public string Status { get; set; } = "Free";
 }
 
 public sealed class TokenDto
@@ -41,6 +61,10 @@ public sealed class TokenDto
     public int Position { get; set; }
     public int EstimatedWaitMinutes { get; set; }
     public string? NowServing { get; set; }
+    public int PartySize { get; set; }
+    public bool UsesTables { get; set; }
+    public string? TableName { get; set; }
+    public int TableCapacity { get; set; }
     public DateTime IssuedAtUtc { get; set; }
     public DateTime? CalledAtUtc { get; set; }
 }
@@ -64,6 +88,45 @@ public sealed class IssueTokenRequest
     [Required, MinLength(2), MaxLength(80)] public string CustomerName { get; set; } = string.Empty;
     [Required, MinLength(8), MaxLength(20)] public string Phone { get; set; } = string.Empty;
     [Required, MaxLength(20)] public string NotifyChannel { get; set; } = "WhatsApp";
+    [Range(1, 12)] public int PartySize { get; set; } = 1;
+}
+
+public sealed class SeatPartyRequest
+{
+    public Guid? TableId { get; set; }
+}
+
+public sealed class WalkInRequest
+{
+    [Required, MinLength(2), MaxLength(80)] public string CustomerName { get; set; } = string.Empty;
+    [Required, MinLength(8), MaxLength(20)] public string Phone { get; set; } = string.Empty;
+    [Required, MaxLength(20)] public string NotifyChannel { get; set; } = "WhatsApp";
+    [Range(1, 12)] public int PartySize { get; set; } = 1;
+}
+
+public sealed class PartySizeRequest
+{
+    [Range(1, 12)] public int PartySize { get; set; }
+}
+
+public sealed class OnlineJoinRequest
+{
+    public bool Open { get; set; }
+}
+
+public sealed class SaveTableRequest
+{
+    [Required, MaxLength(20)] public string Name { get; set; } = string.Empty;
+    [Range(1, 20)] public int Capacity { get; set; } = 2;
+    public bool IsOpen { get; set; } = true;
+}
+
+public sealed class WaitQuoteDto
+{
+    public Guid CounterId { get; set; }
+    public int PartySize { get; set; }
+    public int EstimatedWaitMinutes { get; set; }
+    public int FreeTables { get; set; }
 }
 
 public sealed class DisplayBoardDto
@@ -75,6 +138,11 @@ public sealed class DisplayBoardDto
     public string CounterName { get; set; } = string.Empty;
     public string? NowServing { get; set; }
     public int WaitingCount { get; set; }
+    public bool UsesTables { get; set; }
+    public int FreeTables { get; set; }
+    public int EstimatedWaitMinutes { get; set; }
+    public bool OnlineJoinOpen { get; set; } = true;
+    public IReadOnlyList<string> SeatedTables { get; set; } = Array.Empty<string>();
     public IReadOnlyList<string> NextTokens { get; set; } = Array.Empty<string>();
     public IReadOnlyList<TokenDto> Waiting { get; set; } = Array.Empty<TokenDto>();
 }

@@ -24,7 +24,9 @@ else
         <div class="panel join-panel">
             <p class="eyebrow">@_venue.Type · @_venue.City</p>
             <h1>@_venue.Name</h1>
-            <p class="lead">Choose the counter you are visiting. Your phone becomes the token.</p>
+            <p class="lead">@(_venue.Type is "Restaurant" or "Hotel"
+                ? "Choose where you are going. Dining asks for party size so a table that fits can be allocated."
+                : "Choose the counter you are visiting. Your phone becomes the token.")</p>
 
             @if (_status is not null)
             {
@@ -36,12 +38,27 @@ else
                 </div>
             }
 
+            @if (SelectedCounter is { OnlineJoinOpen: false })
+            {
+                <div class="notice warn">
+                    <strong>Online joining is paused</strong>
+                    <p>The host has paused new online tokens for this counter. Please see the desk.</p>
+                </div>
+            }
+            else if (_quote is not null && SelectedCounter is not null)
+            {
+                <div class="notice ok compact">
+                    <strong>Quoted wait @WaitText(_quote.EstimatedWaitMinutes)</strong>
+                    <p>@(SelectedCounter.UsesTables ? $"Party of {_quote.PartySize}. Quote uses table size and a {SelectedCounter.TurnMinutes}-minute table turn." : "Quote uses the current queue and counter turn time.")</p>
+                </div>
+            }
+
             <div class="counter-pick">
                 @foreach (var c in _venue.Counters)
                 {
                     <button type="button" class="pick @( _model.CounterId == c.Id ? "active" : "" )" @onclick="() => Select(c)" disabled="@(!c.IsOpen)">
                         <strong>@c.Name</strong>
-                        <span>@(c.IsOpen ? $"Now serving {c.NowServing ?? "—"} · {c.WaitingCount} waiting · {(c.EstimatedWaitMinutes == 0 ? "no wait" : $"~{c.EstimatedWaitMinutes} min")}" : "Closed")</span>
+                        <span>@(c.IsOpen ? CounterHint(c) : "Closed")</span>
                     </button>
                 }
             </div>
@@ -53,6 +70,15 @@ else
                     <InputText id="name" class="input" @bind-Value="_model.CustomerName" placeholder="e.g. Meera Joshi" autocomplete="name" />
                     <ValidationMessage For="() => _model.CustomerName" />
                 </div>
+                @if (SelectedCounter?.UsesTables == true)
+                {
+                    <div class="field">
+                        <label for="party">People at the table</label>
+                        <InputNumber id="party" class="input" @bind-Value="_model.PartySize" @bind-Value:after="RefreshQuoteAsync" min="1" max="@(SelectedCounter?.LargestTable > 0 ? SelectedCounter.LargestTable : 12)" />
+                        <small class="muted">We seat the party at the smallest free table that fits. Largest table seats @(SelectedCounter?.LargestTable ?? 0).</small>
+                        <ValidationMessage For="() => _model.PartySize" />
+                    </div>
+                }
                 <div class="field">
                     <label for="phone">Mobile number</label>
                     <InputText id="phone" class="input" @bind-Value="_model.Phone" placeholder="10-digit mobile" inputmode="tel" autocomplete="tel" />
@@ -73,7 +99,7 @@ else
                     </div>
                 </div>
                 @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
-                <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty)">
+                <button class="btn btn-primary btn-block" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty || SelectedCounter?.OnlineJoinOpen == false)">
                     @(_busy ? "Issuing token…" : "Get my token")
                 </button>
             </EditForm>
@@ -81,7 +107,7 @@ else
         <aside class="panel join-aside">
             <p class="eyebrow">AT THE DESK</p>
             <h2>Scan this code</h2>
-            <QrMark Path="@JoinPath" Caption="Opens this join page on a phone" />
+            <QrMark Path="@JoinPath" Caption="Opens this join page on a phone" ShowUrl="true" />
             <p class="muted">Guests can scan from the counter or the waiting-room board. After the token is issued, the phone keeps the place in line.</p>
             <a class="btn btn-ghost" href="/track">Already have a token?</a>
         </aside>
@@ -93,9 +119,11 @@ else
     [SupplyParameterFromQuery(Name = "counter")] public string? Counter { get; set; }
     private VenueDto? _venue;
     private NotificationStatusDto? _status;
+    private WaitQuoteDto? _quote;
     private readonly JoinFormModel _model = new();
     private string? _error;
     private bool _busy;
+    private CounterDto? SelectedCounter => _venue?.Counters.FirstOrDefault(c => c.Id == _model.CounterId);
     private string JoinPath => _model.CounterId == Guid.Empty
         ? $"/v/{_venue?.Slug ?? Slug}"
         : $"/v/{_venue?.Slug ?? Slug}?counter={_model.CounterId}";
@@ -137,6 +165,7 @@ else
             {
                 _model.CounterId = _venue.Counters.FirstOrDefault(c => c.IsOpen)?.Id ?? Guid.Empty;
             }
+            await RefreshQuoteAsync();
         }
         catch (ApiClientException ex) when (ex.StatusCode == 404)
         {
@@ -151,6 +180,31 @@ else
         if (!c.IsOpen) return;
         _model.CounterId = c.Id;
         _error = null;
+        _ = RefreshQuoteAsync();
+    }
+
+    private async Task RefreshQuoteAsync()
+    {
+        if (_model.CounterId == Guid.Empty) { _quote = null; return; }
+        try
+        {
+            var size = SelectedCounter?.UsesTables == true ? _model.PartySize : 1;
+            _quote = await Api.GetQuoteAsync(_model.CounterId, size);
+        }
+        catch { _quote = null; }
+    }
+
+    private static string WaitText(int minutes) => minutes <= 0 ? "now" : $"about {minutes} min";
+
+    private string CounterHint(CounterDto c)
+    {
+        if (!c.OnlineJoinOpen) return "Online join paused";
+        if (!c.UsesTables)
+            return $"Now serving {c.NowServing ?? "—"} · {c.WaitingCount} waiting · {(c.EstimatedWaitMinutes == 0 ? "no wait" : $"~{c.EstimatedWaitMinutes} min")}";
+
+        var quote = _quote is not null && c.Id == _model.CounterId ? _quote.EstimatedWaitMinutes : c.EstimatedWaitMinutes;
+        var party = _quote is not null && c.Id == _model.CounterId ? $" for a party of {_quote.PartySize}" : "";
+        return $"{c.FreeTables} tables free · {c.WaitingCount} waiting · quote {WaitText(quote)}{party}";
     }
 
     private async Task IssueAsync()
