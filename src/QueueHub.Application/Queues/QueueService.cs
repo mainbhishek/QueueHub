@@ -1,0 +1,351 @@
+using QueueHub.Application.Common.Exceptions;
+using QueueHub.Application.Common.Interfaces;
+using QueueHub.Domain.Entities;
+
+namespace QueueHub.Application.Queues;
+
+public interface IQueueService
+{
+    Task<IReadOnlyList<VenueDto>> ListVenuesAsync(CancellationToken ct = default);
+    Task<VenueDto> GetVenueAsync(string slug, CancellationToken ct = default);
+    Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default);
+    Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default);
+    Task<DisplayBoardDto> GetBoardAsync(Guid counterId, CancellationToken ct = default);
+    Task<TokenDto?> CallNextAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> CompleteAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> SkipAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> RecallAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default);
+    Task<TokenDto> CancelAsync(Guid tokenId, CancellationToken ct = default);
+    Task<IReadOnlyList<TokenDto>> ListActiveAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default);
+    Task<IReadOnlyList<NotificationLogDto>> ListNotificationsAsync(Guid venueId, CancellationToken ct = default);
+}
+
+public sealed class QueueService : IQueueService
+{
+    private readonly IVenueRepository _venues;
+    private readonly ICounterRepository _counters;
+    private readonly ITokenRepository _tokens;
+    private readonly INotificationLogRepository _logs;
+    private readonly INotificationSender _sender;
+    private readonly IQueueRealtime _realtime;
+
+    public QueueService(
+        IVenueRepository venues,
+        ICounterRepository counters,
+        ITokenRepository tokens,
+        INotificationLogRepository logs,
+        INotificationSender sender,
+        IQueueRealtime realtime)
+    {
+        _venues = venues;
+        _counters = counters;
+        _tokens = tokens;
+        _logs = logs;
+        _sender = sender;
+        _realtime = realtime;
+    }
+
+    public async Task<IReadOnlyList<VenueDto>> ListVenuesAsync(CancellationToken ct = default)
+    {
+        var venues = await _venues.ListActiveAsync(ct);
+        var result = new List<VenueDto>();
+        foreach (var v in venues) result.Add(await MapVenueAsync(v, ct));
+        return result;
+    }
+
+    public async Task<VenueDto> GetVenueAsync(string slug, CancellationToken ct = default)
+    {
+        var venue = await _venues.GetBySlugAsync(slug, ct) ?? throw new NotFoundException("Venue not found.");
+        return await MapVenueAsync(venue, ct);
+    }
+
+    public async Task<TokenDto> IssueAsync(IssueTokenRequest request, CancellationToken ct = default)
+    {
+        var counter = await _counters.GetByIdAsync(request.CounterId, ct)
+            ?? throw new NotFoundException("Counter not found.");
+        if (!counter.IsOpen) throw new ValidationAppException("This counter is closed.");
+        if (request.NotifyChannel is not (NotifyChannels.WhatsApp or NotifyChannels.Sms))
+            throw new ValidationAppException("Notify channel must be WhatsApp or SMS.");
+
+        var seq = counter.NextNumber++;
+        var token = new QueueToken
+        {
+            Id = Guid.NewGuid(),
+            CounterId = counter.Id,
+            Sequence = seq,
+            TokenNumber = $"{counter.Prefix}-{seq:000}",
+            CustomerName = request.CustomerName.Trim(),
+            Phone = NormalizePhone(request.Phone),
+            NotifyChannel = request.NotifyChannel,
+            Status = TokenStatuses.Waiting,
+            IssuedAtUtc = DateTime.UtcNow
+        };
+        await _tokens.AddAsync(token, ct);
+        await _counters.SaveChangesAsync(ct);
+
+        var dto = await MapTokenAsync(token, ct);
+        await NotifyAsync(token, BuildIssuedMessage(dto), ct);
+        if (dto.PeopleAhead <= 1)
+            await NotifyAsync(token, $"{token.TokenNumber}: you are almost next at {dto.CounterName}. Please stay nearby.", ct);
+        await _realtime.BroadcastCounterAsync(counter.Id, ct);
+        await _realtime.NotifyTokenAsync(token.Id, dto, ct);
+        return dto;
+    }
+
+    public async Task<TokenDto> GetTokenAsync(Guid id, CancellationToken ct = default)
+    {
+        var token = await _tokens.GetByIdAsync(id, ct) ?? throw new NotFoundException("Token not found.");
+        return await MapTokenAsync(token, ct);
+    }
+
+    public async Task<DisplayBoardDto> GetBoardAsync(Guid counterId, CancellationToken ct = default)
+    {
+        var counter = await _counters.GetByIdAsync(counterId, ct) ?? throw new NotFoundException("Counter not found.");
+        var venue = await _venues.GetByIdAsync(counter.VenueId, ct);
+        var active = await _tokens.ListActiveByCounterAsync(counterId, ct);
+        var serving = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving);
+        var waiting = active.Where(x => x.Status == TokenStatuses.Waiting).OrderBy(x => x.Sequence).ToList();
+        var waitingDtos = new List<TokenDto>();
+        foreach (var t in waiting) waitingDtos.Add(await MapTokenAsync(t, ct));
+        return new DisplayBoardDto
+        {
+            CounterId = counter.Id,
+            VenueId = counter.VenueId,
+            VenueName = venue?.Name ?? string.Empty,
+            CounterName = counter.Name,
+            NowServing = serving?.TokenNumber,
+            NextTokens = waiting.Take(5).Select(x => x.TokenNumber).ToList(),
+            Waiting = waitingDtos
+        };
+    }
+
+    public async Task<TokenDto?> CallNextAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var counter = await RequireStaffCounter(counterId, staffVenueId, ct);
+        var current = await _tokens.GetServingAsync(counterId, ct);
+        if (current is not null)
+        {
+            current.Status = TokenStatuses.Completed;
+            current.CompletedAtUtc = DateTime.UtcNow;
+        }
+
+        var next = await _tokens.GetNextWaitingAsync(counterId, ct);
+        if (next is null)
+        {
+            await _tokens.SaveChangesAsync(ct);
+            await _realtime.BroadcastCounterAsync(counterId, ct);
+            return null;
+        }
+
+        next.Status = TokenStatuses.Serving;
+        next.CalledAtUtc = DateTime.UtcNow;
+        await _tokens.SaveChangesAsync(ct);
+
+        var dto = await MapTokenAsync(next, ct);
+        await NotifyAsync(next, $"{next.TokenNumber}: your turn now. Please proceed to {counter.Name}.", ct);
+        await NotifyUpcomingAsync(counterId, ct);
+        await _realtime.BroadcastCounterAsync(counterId, ct);
+        await _realtime.NotifyTokenAsync(next.Id, dto, ct);
+        if (current is not null)
+            await _realtime.NotifyTokenAsync(current.Id, await MapTokenAsync(current, ct), ct);
+        return dto;
+    }
+
+    public async Task<TokenDto> CompleteAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        if (token.Status != TokenStatuses.Serving)
+            throw new ConflictException("Only the serving token can be completed.");
+        token.Status = TokenStatuses.Completed;
+        token.CompletedAtUtc = DateTime.UtcNow;
+        await _tokens.SaveChangesAsync(ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        var dto = await MapTokenAsync(token, ct);
+        await _realtime.NotifyTokenAsync(token.Id, dto, ct);
+        return dto;
+    }
+
+    public async Task<TokenDto> SkipAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        if (token.Status is not (TokenStatuses.Waiting or TokenStatuses.Serving))
+            throw new ConflictException("Only waiting or serving tokens can be skipped.");
+        token.Status = TokenStatuses.Skipped;
+        token.CompletedAtUtc = DateTime.UtcNow;
+        await _tokens.SaveChangesAsync(ct);
+        await NotifyAsync(token, $"{token.TokenNumber}: you were skipped. Please check with staff.", ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        var dto = await MapTokenAsync(token, ct);
+        await _realtime.NotifyTokenAsync(token.Id, dto, ct);
+        return dto;
+    }
+
+    public async Task<TokenDto> RecallAsync(Guid tokenId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        var token = await RequireStaffToken(tokenId, staffVenueId, ct);
+        if (token.Status != TokenStatuses.Serving)
+            throw new ConflictException("Only the serving token can be recalled.");
+        var counter = await _counters.GetByIdAsync(token.CounterId, ct);
+        await NotifyAsync(token, $"{token.TokenNumber}: reminder — please proceed to {counter?.Name}.", ct);
+        return await MapTokenAsync(token, ct);
+    }
+
+    public async Task<TokenDto> CancelAsync(Guid tokenId, CancellationToken ct = default)
+    {
+        var token = await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
+        if (token.Status != TokenStatuses.Waiting)
+            throw new ConflictException("Only waiting tokens can be cancelled.");
+        token.Status = TokenStatuses.Cancelled;
+        token.CompletedAtUtc = DateTime.UtcNow;
+        await _tokens.SaveChangesAsync(ct);
+        await _realtime.BroadcastCounterAsync(token.CounterId, ct);
+        var dto = await MapTokenAsync(token, ct);
+        await _realtime.NotifyTokenAsync(token.Id, dto, ct);
+        return dto;
+    }
+
+    public async Task<IReadOnlyList<TokenDto>> ListActiveAsync(Guid counterId, Guid staffVenueId, CancellationToken ct = default)
+    {
+        await RequireStaffCounter(counterId, staffVenueId, ct);
+        var list = await _tokens.ListActiveByCounterAsync(counterId, ct);
+        var mapped = new List<TokenDto>();
+        foreach (var t in list) mapped.Add(await MapTokenAsync(t, ct));
+        return mapped;
+    }
+
+    public async Task<IReadOnlyList<NotificationLogDto>> ListNotificationsAsync(Guid venueId, CancellationToken ct = default)
+        => (await _logs.ListRecentAsync(venueId, 40, ct)).Select(x => new NotificationLogDto
+        {
+            Id = x.Id,
+            Channel = x.Channel,
+            Phone = x.Phone,
+            Body = x.Body,
+            Status = x.Status,
+            Provider = x.Provider,
+            SentAtUtc = x.SentAtUtc
+        }).ToList();
+
+    private async Task NotifyUpcomingAsync(Guid counterId, CancellationToken ct)
+    {
+        var waiting = (await _tokens.ListActiveByCounterAsync(counterId, ct))
+            .Where(x => x.Status == TokenStatuses.Waiting)
+            .OrderBy(x => x.Sequence)
+            .Take(1)
+            .ToList();
+        foreach (var t in waiting)
+            await NotifyAsync(t, $"{t.TokenNumber}: you are next. Please be ready.", ct);
+    }
+
+    private async Task NotifyAsync(QueueToken token, string body, CancellationToken ct)
+    {
+        var status = "Sent";
+        var provider = "DemoOutbox";
+        try
+        {
+            var result = await _sender.SendAsync(token.NotifyChannel, token.Phone, body, ct);
+            status = result.Status;
+            provider = result.Provider;
+        }
+        catch
+        {
+            status = "Failed";
+        }
+
+        await _logs.AddAsync(new NotificationLog
+        {
+            Id = Guid.NewGuid(),
+            TokenId = token.Id,
+            Channel = token.NotifyChannel,
+            Phone = token.Phone,
+            Body = body,
+            Status = status,
+            Provider = provider,
+            SentAtUtc = DateTime.UtcNow
+        }, ct);
+        await _logs.SaveChangesAsync(ct);
+    }
+
+    private async Task<Counter> RequireStaffCounter(Guid counterId, Guid staffVenueId, CancellationToken ct)
+    {
+        var counter = await _counters.GetByIdAsync(counterId, ct) ?? throw new NotFoundException("Counter not found.");
+        if (counter.VenueId != staffVenueId)
+            throw new ForbiddenAppException("This counter belongs to another venue.");
+        return counter;
+    }
+
+    private async Task<QueueToken> RequireStaffToken(Guid tokenId, Guid staffVenueId, CancellationToken ct)
+    {
+        var token = await _tokens.GetByIdAsync(tokenId, ct) ?? throw new NotFoundException("Token not found.");
+        var counter = await _counters.GetByIdAsync(token.CounterId, ct) ?? throw new NotFoundException("Counter not found.");
+        if (counter.VenueId != staffVenueId)
+            throw new ForbiddenAppException("This token belongs to another venue.");
+        token.Counter = counter;
+        return token;
+    }
+
+    private async Task<VenueDto> MapVenueAsync(Venue v, CancellationToken ct)
+    {
+        var counters = await _counters.ListByVenueAsync(v.Id, ct);
+        var mapped = new List<CounterDto>();
+        foreach (var c in counters)
+        {
+            var active = await _tokens.ListActiveByCounterAsync(c.Id, ct);
+            mapped.Add(new CounterDto
+            {
+                Id = c.Id,
+                VenueId = c.VenueId,
+                Name = c.Name,
+                Prefix = c.Prefix,
+                IsOpen = c.IsOpen,
+                WaitingCount = active.Count(x => x.Status == TokenStatuses.Waiting),
+                NowServing = active.FirstOrDefault(x => x.Status == TokenStatuses.Serving)?.TokenNumber
+            });
+        }
+        return new VenueDto
+        {
+            Id = v.Id,
+            Name = v.Name,
+            Slug = v.Slug,
+            Type = v.Type,
+            City = v.City,
+            Counters = mapped
+        };
+    }
+
+    private async Task<TokenDto> MapTokenAsync(QueueToken t, CancellationToken ct)
+    {
+        var counter = t.Counter ?? await _counters.GetByIdAsync(t.CounterId, ct);
+        var venue = counter is null ? null : await _venues.GetByIdAsync(counter.VenueId, ct);
+        var serving = await _tokens.GetServingAsync(t.CounterId, ct);
+        var ahead = t.Status == TokenStatuses.Waiting
+            ? await _tokens.CountWaitingAheadAsync(t.CounterId, t.Sequence, ct)
+            : 0;
+        return new TokenDto
+        {
+            Id = t.Id,
+            CounterId = t.CounterId,
+            VenueId = counter?.VenueId ?? Guid.Empty,
+            VenueName = venue?.Name ?? string.Empty,
+            CounterName = counter?.Name ?? string.Empty,
+            TokenNumber = t.TokenNumber,
+            CustomerName = t.CustomerName,
+            Phone = t.Phone,
+            NotifyChannel = t.NotifyChannel,
+            Status = t.Status,
+            PeopleAhead = ahead,
+            NowServing = serving?.TokenNumber,
+            IssuedAtUtc = t.IssuedAtUtc,
+            CalledAtUtc = t.CalledAtUtc
+        };
+    }
+
+    private static string BuildIssuedMessage(TokenDto dto)
+        => $"{dto.TokenNumber}: token issued at {dto.VenueName} / {dto.CounterName}. People ahead: {dto.PeopleAhead}.";
+
+    private static string NormalizePhone(string phone)
+    {
+        var digits = new string(phone.Where(char.IsDigit).ToArray());
+        if (digits.Length < 10) throw new ValidationAppException("Enter a valid mobile number.");
+        return digits;
+    }
+}

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/QueueHub.Domain/QueueHub.Domain.csproj" />
+  <Project Path="src/QueueHub.Application/QueueHub.Application.csproj" />
+  <Project Path="src/QueueHub.Infrastructure/QueueHub.Infrastructure.csproj" />
+  <Project Path="src/QueueHub.Api/QueueHub.Api.csproj" />
+  <Project Path="src/QueueHub.Web/QueueHub.Web.csproj" />
+</Solution>

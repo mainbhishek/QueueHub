@@ -1,0 +1,105 @@
+using Microsoft.EntityFrameworkCore;
+using QueueHub.Application.Common.Interfaces;
+using QueueHub.Domain.Entities;
+using QueueHub.Infrastructure.Persistence;
+
+namespace QueueHub.Infrastructure.Persistence.Repositories;
+
+public sealed class VenueRepository : IVenueRepository
+{
+    private readonly AppDbContext _db;
+    public VenueRepository(AppDbContext db) => _db = db;
+
+    public async Task<IReadOnlyList<Venue>> ListActiveAsync(CancellationToken ct = default)
+        => await _db.Venues.Where(x => x.IsActive).OrderBy(x => x.Type).ThenBy(x => x.Name).ToListAsync(ct);
+
+    public Task<Venue?> GetBySlugAsync(string slug, CancellationToken ct = default)
+        => _db.Venues.FirstOrDefaultAsync(x => x.Slug == slug && x.IsActive, ct);
+
+    public Task<Venue?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        => _db.Venues.FirstOrDefaultAsync(x => x.Id == id, ct);
+}
+
+public sealed class CounterRepository : ICounterRepository
+{
+    private readonly AppDbContext _db;
+    public CounterRepository(AppDbContext db) => _db = db;
+
+    public Task<Counter?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        => _db.Counters.FirstOrDefaultAsync(x => x.Id == id, ct);
+
+    public async Task<IReadOnlyList<Counter>> ListByVenueAsync(Guid venueId, CancellationToken ct = default)
+        => await _db.Counters.Where(x => x.VenueId == venueId)
+            .OrderBy(x => x.Prefix == "LAB" || x.Prefix == "TKW" ? 1 : 0)
+            .ThenBy(x => x.Name)
+            .ToListAsync(ct);
+
+    public Task SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
+}
+
+public sealed class TokenRepository : ITokenRepository
+{
+    private readonly AppDbContext _db;
+    public TokenRepository(AppDbContext db) => _db = db;
+
+    public Task<QueueToken?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        => _db.Tokens.Include(x => x.Counter).FirstOrDefaultAsync(x => x.Id == id, ct);
+
+    public async Task<IReadOnlyList<QueueToken>> ListActiveByCounterAsync(Guid counterId, CancellationToken ct = default)
+        => await _db.Tokens.Include(x => x.Counter)
+            .Where(x => x.CounterId == counterId && (x.Status == TokenStatuses.Waiting || x.Status == TokenStatuses.Serving))
+            .OrderBy(x => x.Sequence)
+            .ToListAsync(ct);
+
+    public Task<QueueToken?> GetServingAsync(Guid counterId, CancellationToken ct = default)
+        => _db.Tokens.Include(x => x.Counter)
+            .FirstOrDefaultAsync(x => x.CounterId == counterId && x.Status == TokenStatuses.Serving, ct);
+
+    public Task<QueueToken?> GetNextWaitingAsync(Guid counterId, CancellationToken ct = default)
+        => _db.Tokens.Include(x => x.Counter)
+            .Where(x => x.CounterId == counterId && x.Status == TokenStatuses.Waiting)
+            .OrderBy(x => x.Sequence)
+            .FirstOrDefaultAsync(ct);
+
+    public Task<int> CountWaitingAheadAsync(Guid counterId, int sequence, CancellationToken ct = default)
+        => _db.Tokens.CountAsync(x => x.CounterId == counterId && x.Status == TokenStatuses.Waiting && x.Sequence < sequence, ct);
+
+    public async Task AddAsync(QueueToken token, CancellationToken ct = default) => await _db.Tokens.AddAsync(token, ct);
+
+    public Task SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
+}
+
+public sealed class StaffRepository : IStaffRepository
+{
+    private readonly AppDbContext _db;
+    public StaffRepository(AppDbContext db) => _db = db;
+
+    public Task<StaffUser?> GetByEmailAsync(string email, CancellationToken ct = default)
+        => _db.StaffUsers.FirstOrDefaultAsync(x => x.Email == email, ct);
+
+    public Task<StaffUser?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        => _db.StaffUsers.FirstOrDefaultAsync(x => x.Id == id, ct);
+}
+
+public sealed class NotificationLogRepository : INotificationLogRepository
+{
+    private readonly AppDbContext _db;
+    public NotificationLogRepository(AppDbContext db) => _db = db;
+
+    public async Task AddAsync(NotificationLog log, CancellationToken ct = default)
+        => await _db.NotificationLogs.AddAsync(log, ct);
+
+    public async Task<IReadOnlyList<NotificationLog>> ListRecentAsync(Guid venueId, int take, CancellationToken ct = default)
+    {
+        var query =
+            from log in _db.NotificationLogs
+            join token in _db.Tokens on log.TokenId equals token.Id
+            join counter in _db.Counters on token.CounterId equals counter.Id
+            where counter.VenueId == venueId
+            orderby log.SentAtUtc descending
+            select log;
+        return await query.Take(take).ToListAsync(ct);
+    }
+
+    public Task SaveChangesAsync(CancellationToken ct = default) => _db.SaveChangesAsync(ct);
+}

@@ -1,0 +1,89 @@
+@page "/display/{CounterId:guid}"
+@layout DisplayLayout
+@inject QueueApiClient Api
+@inject QueueRealtimeService Live
+@implements IAsyncDisposable
+
+<PageTitle>Display · @(_board?.CounterName ?? "Queue")</PageTitle>
+
+@if (!string.IsNullOrWhiteSpace(_error) && _board is null)
+{
+    <div class="alert">@_error</div>
+}
+else if (_board is null)
+{
+    <p class="muted">Loading board…</p>
+}
+else
+{
+    <section class="board">
+        <header>
+            <p class="eyebrow">@_board.VenueName</p>
+            <h1>@_board.CounterName</h1>
+        </header>
+        <div class="now">
+            <p>Now serving</p>
+            <strong>@(_board.NowServing ?? "—")</strong>
+        </div>
+        <div class="next">
+            <p>Next</p>
+            <div class="next-row">
+                @if (_board.NextTokens.Count == 0)
+                {
+                    <span class="muted">Queue is clear</span>
+                }
+                else
+                {
+                    @foreach (var n in _board.NextTokens)
+                    {
+                        <span>@n</span>
+                    }
+                }
+            </div>
+        </div>
+        <p class="board-foot">Please wait for your token. You’ll also get WhatsApp / SMS when called.</p>
+        <a class="board-back" href="/">QueueHub</a>
+    </section>
+}
+
+@code {
+    [Parameter] public Guid CounterId { get; set; }
+    private DisplayBoardDto? _board;
+    private string? _error;
+    private Func<Guid, Task>? _handler;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await ReloadAsync();
+        try
+        {
+            await Live.JoinCounterAsync(CounterId);
+            _handler = async id =>
+            {
+                if (id == CounterId)
+                {
+                    await ReloadAsync();
+                    await InvokeAsync(StateHasChanged);
+                }
+            };
+            Live.QueueChanged += _handler;
+        }
+        catch { }
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            _board = await Api.GetBoardAsync(CounterId);
+            _error = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (_handler is not null) Live.QueueChanged -= _handler;
+        return ValueTask.CompletedTask;
+    }
+}

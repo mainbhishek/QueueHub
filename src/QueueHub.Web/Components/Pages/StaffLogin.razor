@@ -1,0 +1,92 @@
+@page "/staff/login"
+@inject QueueApiClient Api
+@inject JwtAuthStateProvider AuthState
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider AuthStateProvider
+
+<PageTitle>Staff sign in · QueueHub</PageTitle>
+<section class="auth-shell">
+    <div class="auth-card">
+        <p class="eyebrow">STAFF CONSOLE</p>
+        <h1>Sign in</h1>
+        <p class="muted">Call the next token, skip no-shows, and review WhatsApp / SMS outbox.</p>
+        <EditForm Model="_model" OnValidSubmit="HandleAsync">
+            <DataAnnotationsValidator />
+            <div class="field">
+                <label>Email</label>
+                <InputText @bind-Value="_model.Email" class="input" autocomplete="username" />
+                <ValidationMessage For="() => _model.Email" />
+            </div>
+            <div class="field">
+                <label>Password</label>
+                <InputText @bind-Value="_model.Password" type="password" class="input" autocomplete="current-password" />
+                <ValidationMessage For="() => _model.Password" />
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+            <button class="btn btn-primary" type="submit" disabled="@_busy">@(_busy ? "Signing in…" : "Sign in")</button>
+        </EditForm>
+        <div class="demo-accounts">
+            <p class="demo-title">Demo staff</p>
+            <button class="demo-chip" type="button" @onclick='() => Fill("spice@queue.local", "Spice123!")'>Restaurant</button>
+            <button class="demo-chip" type="button" @onclick='() => Fill("citycare@queue.local", "Care123!")'>Hospital</button>
+        </div>
+    </div>
+</section>
+
+@code {
+    private readonly LoginFormModel _model = new();
+    private string? _error;
+    private bool _busy;
+    private string _returnUrl = "/staff";
+
+    protected override async Task OnInitializedAsync()
+    {
+        ParseReturnUrl();
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        if (state.User.Identity?.IsAuthenticated == true)
+            Nav.NavigateTo(_returnUrl);
+    }
+
+    private void ParseReturnUrl()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        if (query.TryGetValue("returnUrl", out var value))
+        {
+            var candidate = value.ToString();
+            if (candidate.StartsWith('/') && !candidate.StartsWith("//"))
+                _returnUrl = candidate;
+        }
+    }
+
+    private void Fill(string email, string password)
+    {
+        _model.Email = email;
+        _model.Password = password;
+        _error = null;
+    }
+
+    private async Task HandleAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var result = await Api.LoginAsync(_model);
+            await AuthState.SignInAsync(result.AccessToken, new StaffProfile
+            {
+                UserId = result.UserId,
+                VenueId = result.VenueId,
+                Email = result.Email,
+                DisplayName = result.DisplayName,
+                Role = result.Role,
+                VenueName = result.VenueName
+            });
+            Nav.NavigateTo(_returnUrl);
+        }
+        catch (ApiClientException ex) { _error = ex.Message; }
+        catch (HttpRequestException) { _error = "Unable to reach the API. Start QueueHub.Api on http://localhost:5500."; }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+}

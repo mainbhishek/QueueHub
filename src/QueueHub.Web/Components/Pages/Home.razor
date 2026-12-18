@@ -1,0 +1,95 @@
+﻿@page "/"
+@inject QueueApiClient Api
+@inject QueueRealtimeService Live
+@implements IAsyncDisposable
+
+<PageTitle>QueueHub · Get a token</PageTitle>
+
+<section class="hero">
+    <p class="eyebrow">REALTIME QUEUE</p>
+    <h1>Take a token. Get a WhatsApp or SMS when it’s your turn.</h1>
+    <p class="lead">Customers join from the phone. Staff call the next number. Display boards and live token pages update instantly.</p>
+</section>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert">@_error</div>
+}
+else if (_venues is null)
+{
+    <p class="muted">Loading venues…</p>
+}
+else
+{
+    <div class="venue-grid">
+        @foreach (var venue in _venues)
+        {
+            <article class="venue-card @venue.Type.ToLowerInvariant()">
+                <p class="eyebrow">@venue.Type · @venue.City</p>
+                <h2>@venue.Name</h2>
+                <ul class="counter-list">
+                    @foreach (var c in venue.Counters)
+                    {
+                        <li>
+                            <span>@c.Name</span>
+                            <strong>@(c.NowServing ?? "—")</strong>
+                            <small>@c.WaitingCount waiting</small>
+                        </li>
+                    }
+                </ul>
+                <div class="actions">
+                    <a class="btn btn-primary" href="/v/@venue.Slug">Get token</a>
+                    @if (venue.Counters.Count > 0)
+                    {
+                        <a class="btn btn-ghost" href="/display/@venue.Counters[0].Id">Display board</a>
+                    }
+                </div>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    private IReadOnlyList<VenueDto>? _venues;
+    private string? _error;
+    private Func<Guid, Task>? _handler;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+        try
+        {
+            await Live.EnsureConnectedAsync();
+            _handler = async _ =>
+            {
+                await ReloadAsync();
+                await InvokeAsync(StateHasChanged);
+            };
+            Live.QueueChanged += _handler;
+        }
+        catch
+        {
+            // Home still works if the hub is briefly unavailable.
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            _venues = await Api.GetVenuesAsync();
+            _error = null;
+        }
+        catch (HttpRequestException)
+        {
+            _error = "Unable to reach QueueHub API. Start QueueHub.Api on http://localhost:5500.";
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (_handler is not null) Live.QueueChanged -= _handler;
+        return ValueTask.CompletedTask;
+    }
+}

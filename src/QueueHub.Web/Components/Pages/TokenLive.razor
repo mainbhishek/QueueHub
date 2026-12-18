@@ -1,0 +1,110 @@
+@page "/t/{Id:guid}"
+@inject QueueApiClient Api
+@inject QueueRealtimeService Live
+@implements IAsyncDisposable
+
+<PageTitle>@(_token?.TokenNumber ?? "Token") · QueueHub</PageTitle>
+
+@if (!string.IsNullOrWhiteSpace(_error) && _token is null)
+{
+    <div class="alert">@_error</div>
+}
+else if (_token is null)
+{
+    <p class="muted">Loading token…</p>
+}
+else
+{
+    <section class="token-hero @StatusClass">
+        <p class="eyebrow">@_token.VenueName · @_token.CounterName</p>
+        <p class="token-label">Your token</p>
+        <h1 class="token-number">@_token.TokenNumber</h1>
+        <p class="status-pill">@_token.Status</p>
+        @if (_token.Status == "Waiting")
+        {
+            <p class="lead">@_token.PeopleAhead people ahead · now serving @(_token.NowServing ?? "—")</p>
+            <p class="muted">We’ll @_channel you when you are next and again when it is your turn.</p>
+        }
+        else if (_token.Status == "Serving")
+        {
+            <p class="lead">It’s your turn. Please proceed to @_token.CounterName.</p>
+        }
+        else
+        {
+            <p class="lead">This token is @_token.Status.ToLowerInvariant().</p>
+        }
+        <div class="actions">
+            <a class="btn btn-ghost" href="/display/@_token.CounterId">Open display board</a>
+            @if (_token.Status == "Waiting")
+            {
+                <button class="btn btn-danger" type="button" @onclick="CancelAsync" disabled="@_busy">Cancel token</button>
+            }
+        </div>
+        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+    </section>
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+    private TokenDto? _token;
+    private string? _error;
+    private bool _busy;
+    private string _channel => _token?.NotifyChannel == "SMS" ? "text" : "WhatsApp";
+    private string StatusClass => _token?.Status.ToLowerInvariant() ?? "";
+    private Func<Guid, Task>? _queueHandler;
+    private Func<TokenDto, Task>? _tokenHandler;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await ReloadAsync();
+        try
+        {
+            await Live.JoinTokenAsync(Id);
+            if (_token is not null) await Live.JoinCounterAsync(_token.CounterId);
+            _queueHandler = async counterId =>
+            {
+                if (_token is not null && counterId == _token.CounterId)
+                {
+                    await ReloadAsync();
+                    await InvokeAsync(StateHasChanged);
+                }
+            };
+            _tokenHandler = async dto =>
+            {
+                if (dto.Id == Id)
+                {
+                    _token = dto;
+                    await InvokeAsync(StateHasChanged);
+                }
+            };
+            Live.QueueChanged += _queueHandler;
+            Live.TokenUpdated += _tokenHandler;
+        }
+        catch { }
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            _token = await Api.GetTokenAsync(Id);
+            _error = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CancelAsync()
+    {
+        _busy = true;
+        try { _token = await Api.CancelTokenAsync(Id); }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        if (_queueHandler is not null) Live.QueueChanged -= _queueHandler;
+        if (_tokenHandler is not null) Live.TokenUpdated -= _tokenHandler;
+        return ValueTask.CompletedTask;
+    }
+}

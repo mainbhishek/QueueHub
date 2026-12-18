@@ -1,0 +1,106 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace QueueHub.Web.Models;
+
+public sealed class VenueDto
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Slug { get; set; } = string.Empty;
+    public string Type { get; set; } = string.Empty;
+    public string City { get; set; } = string.Empty;
+    public List<CounterDto> Counters { get; set; } = new();
+}
+
+public sealed class CounterDto
+{
+    public Guid Id { get; set; }
+    public Guid VenueId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Prefix { get; set; } = string.Empty;
+    public bool IsOpen { get; set; }
+    public int WaitingCount { get; set; }
+    public string? NowServing { get; set; }
+}
+
+public sealed class TokenDto
+{
+    public Guid Id { get; set; }
+    public Guid CounterId { get; set; }
+    public Guid VenueId { get; set; }
+    public string VenueName { get; set; } = string.Empty;
+    public string CounterName { get; set; } = string.Empty;
+    public string TokenNumber { get; set; } = string.Empty;
+    public string CustomerName { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string NotifyChannel { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public int PeopleAhead { get; set; }
+    public string? NowServing { get; set; }
+    public DateTime IssuedAtUtc { get; set; }
+    public DateTime? CalledAtUtc { get; set; }
+}
+
+public sealed class DisplayBoardDto
+{
+    public Guid CounterId { get; set; }
+    public Guid VenueId { get; set; }
+    public string VenueName { get; set; } = string.Empty;
+    public string CounterName { get; set; } = string.Empty;
+    public string? NowServing { get; set; }
+    public List<string> NextTokens { get; set; } = new();
+    public List<TokenDto> Waiting { get; set; } = new();
+}
+
+public sealed class NotificationLogDto
+{
+    public Guid Id { get; set; }
+    public string Channel { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string Provider { get; set; } = string.Empty;
+    public DateTime SentAtUtc { get; set; }
+}
+
+public sealed class AuthResponseDto
+{
+    public string AccessToken { get; set; } = string.Empty;
+    public DateTime ExpiresAtUtc { get; set; }
+    public Guid UserId { get; set; }
+    public Guid VenueId { get; set; }
+    public string Email { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public string VenueName { get; set; } = string.Empty;
+}
+
+public sealed class LoginFormModel
+{
+    [Required, EmailAddress] public string Email { get; set; } = string.Empty;
+    [Required] public string Password { get; set; } = string.Empty;
+}
+
+public sealed class JoinFormModel
+{
+    [Required] public Guid CounterId { get; set; }
+    [Required, MinLength(2), MaxLength(80)] public string CustomerName { get; set; } = string.Empty;
+    [Required, MinLength(10), MaxLength(15)] public string Phone { get; set; } = string.Empty;
+    [Required] public string NotifyChannel { get; set; } = "WhatsApp";
+}
+
+public sealed class StaffProfile
+{
+    public Guid UserId { get; set; }
+    public Guid VenueId { get; set; }
+    public string Email { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public string VenueName { get; set; } = string.Empty;
+}
+
+public sealed class ApiClientException : Exception
+{
+    public int StatusCode { get; }
+    public ApiClientException(int statusCode, string message) : base(message) => StatusCode = statusCode;
+}

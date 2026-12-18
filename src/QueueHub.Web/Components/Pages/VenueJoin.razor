@@ -1,0 +1,93 @@
+@page "/v/{Slug}"
+@inject QueueApiClient Api
+@inject NavigationManager Nav
+
+<PageTitle>Get a token · QueueHub</PageTitle>
+
+@if (!string.IsNullOrWhiteSpace(_error) && _venue is null)
+{
+    <div class="alert">@_error</div>
+}
+else if (_venue is null)
+{
+    <p class="muted">Loading venue…</p>
+}
+else
+{
+    <section class="panel">
+        <p class="eyebrow">@_venue.Type · @_venue.City</p>
+        <h1>@_venue.Name</h1>
+        <p class="muted">Choose a counter, enter your mobile number, and we’ll notify you on WhatsApp or SMS.</p>
+
+        <div class="counter-pick">
+            @foreach (var c in _venue.Counters)
+            {
+                <button type="button" class="pick @( _model.CounterId == c.Id ? "active" : "" )" @onclick="() => Select(c)">
+                    <strong>@c.Name</strong>
+                    <span>Now serving @(c.NowServing ?? "—") · @c.WaitingCount waiting</span>
+                </button>
+            }
+        </div>
+
+        <EditForm Model="_model" OnValidSubmit="IssueAsync">
+            <DataAnnotationsValidator />
+            <div class="field">
+                <label>Your name</label>
+                <InputText class="input" @bind-Value="_model.CustomerName" />
+                <ValidationMessage For="() => _model.CustomerName" />
+            </div>
+            <div class="field">
+                <label>Mobile number</label>
+                <InputText class="input" @bind-Value="_model.Phone" placeholder="98XXXXXXXX" />
+                <ValidationMessage For="() => _model.Phone" />
+            </div>
+            <div class="field">
+                <label>Notify me on</label>
+                <InputSelect class="input" @bind-Value="_model.NotifyChannel">
+                    <option value="WhatsApp">WhatsApp</option>
+                    <option value="SMS">SMS / text</option>
+                </InputSelect>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+            <button class="btn btn-primary" type="submit" disabled="@(_busy || _model.CounterId == Guid.Empty)">
+                @(_busy ? "Issuing token…" : "Get my token")
+            </button>
+        </EditForm>
+    </section>
+}
+
+@code {
+    [Parameter] public string Slug { get; set; } = string.Empty;
+    private VenueDto? _venue;
+    private readonly JoinFormModel _model = new();
+    private string? _error;
+    private bool _busy;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            _venue = await Api.GetVenueAsync(Slug);
+            if (_model.CounterId == Guid.Empty && _venue.Counters.Count > 0)
+                _model.CounterId = _venue.Counters[0].Id;
+            _error = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private void Select(CounterDto c) => _model.CounterId = c.Id;
+
+    private async Task IssueAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var token = await Api.IssueTokenAsync(_model);
+            Nav.NavigateTo($"/t/{token.Id}");
+        }
+        catch (ApiClientException ex) { _error = ex.Message; }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+}

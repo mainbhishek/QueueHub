@@ -1,0 +1,206 @@
+@page "/staff"
+@attribute [Authorize]
+@inject QueueApiClient Api
+@inject TokenStore Tokens
+@inject QueueRealtimeService Live
+@implements IAsyncDisposable
+
+<PageTitle>Staff console · QueueHub</PageTitle>
+
+@if (!string.IsNullOrWhiteSpace(_error)) { <div class="alert">@_error</div> }
+
+<section class="staff-head">
+    <div>
+        <p class="eyebrow">STAFF CONSOLE</p>
+        <h1>@(_profile?.VenueName ?? "Queue")</h1>
+        <p class="muted">Call next, complete, skip, or recall. Customers get WhatsApp / SMS automatically.</p>
+    </div>
+    <div class="actions">
+        <button class="btn btn-primary" type="button" @onclick="CallNextAsync" disabled="@(_busy || _counterId == Guid.Empty)">Call next</button>
+        @if (_serving is not null)
+        {
+            <button class="btn btn-ghost" type="button" @onclick="() => RecallAsync(_serving.Id)">Recall</button>
+            <button class="btn btn-ghost" type="button" @onclick="() => CompleteAsync(_serving.Id)">Complete</button>
+        }
+    </div>
+</section>
+
+@if (_venue is not null)
+{
+    <div class="counter-pick">
+        @foreach (var c in _venue.Counters)
+        {
+            <button type="button" class="pick @(_counterId == c.Id ? "active" : "")" @onclick="() => SelectAsync(c.Id)">
+                <strong>@c.Name</strong>
+                <span>Now serving @(ServingLabel(c.Id)) · @WaitingCount(c.Id) waiting</span>
+            </button>
+        }
+    </div>
+}
+
+<div class="staff-grid">
+    <section class="panel">
+        <h2>Now serving</h2>
+        @if (_serving is null)
+        {
+            <p class="muted">No token is being served. Call next when ready.</p>
+        }
+        else
+        {
+            <p class="token-number small">@_serving.TokenNumber</p>
+            <p>@_serving.CustomerName · @_serving.Phone · @_serving.NotifyChannel</p>
+        }
+        <h2>Waiting</h2>
+        @if (_waiting.Count == 0)
+        {
+            <p class="muted">Queue is empty.</p>
+        }
+        else
+        {
+            <ul class="wait-list">
+                @foreach (var t in _waiting)
+                {
+                    <li>
+                        <div>
+                            <strong>@t.TokenNumber</strong>
+                            <span>@t.CustomerName · @t.NotifyChannel</span>
+                        </div>
+                        <button class="btn btn-ghost" type="button" @onclick="() => SkipAsync(t.Id)">Skip</button>
+                    </li>
+                }
+            </ul>
+        }
+        @if (_counterId != Guid.Empty)
+        {
+            <a class="btn btn-ghost" href="/display/@_counterId" target="_blank">Open display board</a>
+        }
+    </section>
+    <section class="panel">
+        <h2>Notification outbox</h2>
+        <p class="muted">Demo mode writes WhatsApp/SMS here. Add Twilio keys in API appsettings to send real messages.</p>
+        @if (_notes.Count == 0)
+        {
+            <p class="muted">No messages yet.</p>
+        }
+        else
+        {
+            <ul class="note-list">
+                @foreach (var n in _notes)
+                {
+                    <li>
+                        <strong>@n.Channel · @n.Provider · @n.Status</strong>
+                        <span>@n.Phone</span>
+                        <p>@n.Body</p>
+                        <small>@n.SentAtUtc.ToLocalTime().ToString("HH:mm:ss")</small>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+</div>
+
+@code {
+    private StaffProfile? _profile;
+    private VenueDto? _venue;
+    private Guid _counterId;
+    private List<TokenDto> _active = new();
+    private List<NotificationLogDto> _notes = new();
+    private string? _error;
+    private bool _busy;
+    private Func<Guid, Task>? _handler;
+    private TokenDto? _serving => _active.FirstOrDefault(x => x.Status == "Serving");
+    private List<TokenDto> _waiting => _active.Where(x => x.Status == "Waiting").ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _profile = await Tokens.GetProfileAsync();
+        await LoadVenueAsync();
+        try
+        {
+            await Live.EnsureConnectedAsync();
+            _handler = async id =>
+            {
+                if (id == _counterId || _counterId == Guid.Empty)
+                {
+                    await RefreshQueueAsync();
+                    await InvokeAsync(StateHasChanged);
+                }
+            };
+            Live.QueueChanged += _handler;
+        }
+        catch { }
+    }
+
+    private async Task LoadVenueAsync()
+    {
+        try
+        {
+            var venues = await Api.GetVenuesAsync();
+            _venue = venues.FirstOrDefault(v => v.Id == _profile?.VenueId) ?? venues.FirstOrDefault();
+            if (_venue?.Counters.Count > 0)
+                await SelectAsync(_venue.Counters[0].Id);
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SelectAsync(Guid counterId)
+    {
+        _counterId = counterId;
+        try { await Live.JoinCounterAsync(counterId); } catch { }
+        await RefreshQueueAsync();
+    }
+
+    private async Task RefreshQueueAsync()
+    {
+        if (_counterId == Guid.Empty) return;
+        try
+        {
+            _active = (await Api.GetActiveAsync(_counterId)).ToList();
+            _notes = (await Api.GetNotificationsAsync()).ToList();
+            _error = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task CallNextAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Api.CallNextAsync(_counterId);
+            await RefreshQueueAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _busy = false; }
+    }
+
+    private async Task CompleteAsync(Guid id)
+    {
+        try { await Api.CompleteAsync(id); await RefreshQueueAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task SkipAsync(Guid id)
+    {
+        try { await Api.SkipAsync(id); await RefreshQueueAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task RecallAsync(Guid id)
+    {
+        try { await Api.RecallAsync(id); await RefreshQueueAsync(); }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private string ServingLabel(Guid counterId)
+        => _counterId == counterId ? (_serving?.TokenNumber ?? "—") : (_venue?.Counters.FirstOrDefault(c => c.Id == counterId)?.NowServing ?? "—");
+
+    private int WaitingCount(Guid counterId)
+        => _counterId == counterId ? _waiting.Count : (_venue?.Counters.FirstOrDefault(c => c.Id == counterId)?.WaitingCount ?? 0);
+
+    public ValueTask DisposeAsync()
+    {
+        if (_handler is not null) Live.QueueChanged -= _handler;
+        return ValueTask.CompletedTask;
+    }
+}
